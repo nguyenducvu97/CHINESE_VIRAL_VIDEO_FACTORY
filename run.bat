@@ -11,3 +11,4 @@ echo [+] Thu muc luu video tai: D:\KINH KOANH\CHINESE_VIRAL_VIDEO_FACTORY\downlo
 echo.
 .venv\Scripts\python.exe scripts\run_app.py
 pause
+

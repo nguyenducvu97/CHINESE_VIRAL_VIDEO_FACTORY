@@ -1,6 +1,6 @@
 /**
  * Chinese Viral Video Factory (CVVF) — Frontend Application
- * MVP v1.0: Video Discovery, Selection, Download Queue & History
+ * MVP v1.0 + Phase 4: Video Discovery, Selection, Download Queue, History & Vietsub + AI Dubbing
  */
 
 document.addEventListener("DOMContentLoaded", () => {
@@ -9,15 +9,19 @@ document.addEventListener("DOMContentLoaded", () => {
     activeTab: "tab-search",
     searchResults: [],
     selectedKeys: new Set(),
+    selectedHistoryKeys: new Set(),
     queueItems: [],
     historyItems: [],
+    dubbingQueueItems: [],
     queuePollInterval: null,
+    dubbingPollInterval: null,
   };
 
   // DOM Elements
   const tabs = document.querySelectorAll(".nav-tab");
   const tabContents = document.querySelectorAll(".tab-content");
 
+  // Tab 1 (Search)
   const platformSelect = document.getElementById("search-platform");
   const keywordInput = document.getElementById("search-keyword");
   const categorySelect = document.getElementById("search-category");
@@ -31,16 +35,22 @@ document.addEventListener("DOMContentLoaded", () => {
   const selectionStatusText = document.getElementById("selection-status-text");
   const btnDownloadSelected = document.getElementById("btn-download-selected");
   const btnDownloadCount = document.getElementById("btn-download-count");
+  const selectSearchVoice = document.getElementById("select-search-voice");
+  const cbSearchHardsub = document.getElementById("cb-search-hardsub");
+  const btnSearchBatchDubbing = document.getElementById("btn-search-batch-dubbing");
+  const btnSearchDubbingCount = document.getElementById("btn-search-dubbing-count");
 
   const searchLoading = document.getElementById("search-loading");
   const searchEmpty = document.getElementById("search-empty");
   const videoResultsGrid = document.getElementById("video-results-grid");
 
+  // Tab 2 (Download Queue)
   const queueTableBody = document.getElementById("queue-table-body");
   const queueEmpty = document.getElementById("queue-empty");
   const btnRefreshQueue = document.getElementById("btn-refresh-queue");
   const badgeQueueCount = document.getElementById("badge-queue-count");
 
+  // Tab 3 (History & Dubbing Multi-Select)
   const historyTableBody = document.getElementById("history-table-body");
   const historyEmpty = document.getElementById("history-empty");
   const btnRefreshHistory = document.getElementById("btn-refresh-history");
@@ -48,6 +58,32 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnOpenFolderHistory = document.getElementById("btn-open-folder-history");
   const badgeHistoryCount = document.getElementById("badge-history-count");
   const historySummaryStats = document.getElementById("history-summary-stats");
+
+  const btnHistorySelectAll = document.getElementById("btn-history-select-all");
+  const btnHistoryDeselectAll = document.getElementById("btn-history-deselect-all");
+  const thHistorySelectAll = document.getElementById("th-history-select-all");
+  const historySelectionText = document.getElementById("history-selection-text");
+  const selectVoice = document.getElementById("select-voice");
+  const cbHardsub = document.getElementById("cb-hardsub");
+  const btnBatchDubbing = document.getElementById("btn-batch-dubbing");
+  const btnDubbingCount = document.getElementById("btn-dubbing-count");
+
+  // Tab 4 (Dubbing Queue & Progress)
+  const dubbingTableBody = document.getElementById("dubbing-table-body");
+  const dubbingEmpty = document.getElementById("dubbing-empty");
+  const btnRefreshDubbingQueue = document.getElementById("btn-refresh-dubbing-queue");
+  const btnOpenDubbed = document.getElementById("btn-open-dubbed");
+  const btnOpenDubbedHistory = document.getElementById("btn-open-dubbed-history");
+  const badgeDubbingCount = document.getElementById("badge-dubbing-count");
+
+  // Video Preview Modal
+  const videoModal = document.getElementById("video-modal");
+  const modalTitle = document.getElementById("modal-title");
+  const playerVideo = document.getElementById("player-video");
+  const modalFileInfo = document.getElementById("modal-file-info");
+  const modalDownloadSrt = document.getElementById("modal-download-srt");
+  const modalDownloadVideo = document.getElementById("modal-download-video");
+  const btnCloseModal = document.getElementById("btn-close-modal");
 
   const noticeBanner = document.getElementById("notice-banner");
 
@@ -63,7 +99,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // Format numbers
+  // Format numbers & strings
   function formatNumber(num) {
     if (num === null || num === undefined) return "N/A";
     if (num >= 1_000_000) return (num / 1_000_000).toFixed(1) + "M";
@@ -87,6 +123,20 @@ document.addEventListener("DOMContentLoaded", () => {
     return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
   }
 
+  function getStepDisplayName(step) {
+    switch (step) {
+      case "demuxing": return "1. Tách âm thanh (WAV)";
+      case "transcribing": return "2. Nhận dạng lời thoại (Whisper ASR)";
+      case "translating": return "3. Dịch sang tiếng Việt";
+      case "tts_synthesizing": return "4. Tạo giọng đọc AI (Edge-TTS)";
+      case "mixing": return "5. Trộn nhạc nền & Ducking";
+      case "rendering": return "6. Dựng video cuối (FFmpeg)";
+      case "done": return "Hoàn tất";
+      case "error": return "Lỗi xử lý";
+      default: return "Đang chờ";
+    }
+  }
+
   // Tab Switching
   tabs.forEach((tab) => {
     tab.addEventListener("click", () => {
@@ -102,17 +152,33 @@ document.addEventListener("DOMContentLoaded", () => {
         fetchQueue();
       } else if (targetId === "tab-history") {
         fetchHistory();
+      } else if (targetId === "tab-dubbing") {
+        fetchDubbingQueue();
       }
     });
   });
 
-  // Open Downloads Folder
+  // Open OS Folders
   async function openDownloadsFolder() {
     try {
       const resp = await fetch("/api/open-downloads", { method: "POST" });
       const data = await resp.json();
       if (resp.ok) {
-        showNotice(`📂 Đã mở thư mục: ${data.folder}`, "success", 4000);
+        showNotice(`📂 Đã mở thư mục Downloads: ${data.folder}`, "success", 4000);
+      } else {
+        showNotice(`Không thể mở thư mục: ${data.detail}`, "error");
+      }
+    } catch (e) {
+      showNotice(`Lỗi kết nối máy chủ: ${e.message}`, "error");
+    }
+  }
+
+  async function openDubbedFolder() {
+    try {
+      const resp = await fetch("/api/open-dubbed", { method: "POST" });
+      const data = await resp.json();
+      if (resp.ok) {
+        showNotice(`🎙️ Đã mở thư mục Vietsub/Dubbed: ${data.folder}`, "success", 4000);
       } else {
         showNotice(`Không thể mở thư mục: ${data.detail}`, "error");
       }
@@ -122,12 +188,12 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   btnOpenFolder.addEventListener("click", openDownloadsFolder);
-  if (btnOpenFolderHistory) {
-    btnOpenFolderHistory.addEventListener("click", openDownloadsFolder);
-  }
+  if (btnOpenFolderHistory) btnOpenFolderHistory.addEventListener("click", openDownloadsFolder);
+  if (btnOpenDubbed) btnOpenDubbed.addEventListener("click", openDubbedFolder);
+  if (btnOpenDubbedHistory) btnOpenDubbedHistory.addEventListener("click", openDubbedFolder);
 
   // =========================================================
-  // SEARCH EXECUTION & RENDERING
+  // TAB 1: SEARCH EXECUTION & RENDERING
   // =========================================================
   async function runSearch() {
     const platform = platformSelect.value;
@@ -209,7 +275,6 @@ document.addEventListener("DOMContentLoaded", () => {
       const coverUrl = v.media_urls?.cover_url || "https://images.unsplash.com/photo-1536240478700-b869070f9279?w=600";
       const authorAvatar = v.author?.avatar_url || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100";
 
-      // Scored viral explanation
       let scoringHtml = "";
       if (v.scored && v.scored.scoring_explanation && v.scored.scoring_explanation.length > 0) {
         scoringHtml = `<div class="viral-reason-box">🔥 ${v.scored.scoring_explanation[0]}</div>`;
@@ -257,12 +322,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
           <div class="card-footer">
             <span class="status-tag ${statusBadgeClass}">${statusText}</span>
-            <a href="${v.canonical_url}" target="_blank" rel="noopener" class="link-original">Xem video gốc ↗</a>
+            <div style="display:flex;gap:6px;align-items:center;">
+              <button class="btn-sm btn-outline btn-card-dub" data-key="${v.dedup_key}" title="Tải & Vietsub + Lồng tiếng riêng video này">🎙️ Lồng tiếng</button>
+              <a href="${v.canonical_url}" target="_blank" rel="noopener" class="link-original">Gốc ↗</a>
+            </div>
           </div>
         </div>
       `;
 
-      // Checkbox listener
       const checkbox = card.querySelector(".card-select-checkbox");
       if (checkbox) {
         checkbox.addEventListener("change", (e) => {
@@ -277,22 +344,28 @@ document.addEventListener("DOMContentLoaded", () => {
         });
       }
 
+      const btnCardDub = card.querySelector(".btn-card-dub");
+      if (btnCardDub) {
+        btnCardDub.addEventListener("click", () => {
+          triggerSearchDubbing([v]);
+        });
+      }
+
       videoResultsGrid.appendChild(card);
     });
   }
 
-  // =========================================================
-  // MULTI-SELECT HANDLERS
-  // =========================================================
   function updateSelectionSummary() {
     const totalSelectable = state.searchResults.filter(
       (v) => v.download_status !== "DOWNLOADED"
     ).length;
     const selectedCount = state.selectedKeys.size;
 
-    selectionStatusText.textContent = `Đã chọn: ${selectedCount} video | Sẵn sàng tải: ${totalSelectable} video`;
+    selectionStatusText.textContent = `Đã chọn: ${selectedCount} video | Sẵn sàng: ${totalSelectable} video`;
     btnDownloadCount.textContent = selectedCount;
+    if (btnSearchDubbingCount) btnSearchDubbingCount.textContent = selectedCount;
     btnDownloadSelected.disabled = selectedCount === 0;
+    if (btnSearchBatchDubbing) btnSearchBatchDubbing.disabled = selectedCount === 0;
   }
 
   btnSelectAll.addEventListener("click", () => {
@@ -317,9 +390,7 @@ document.addEventListener("DOMContentLoaded", () => {
     updateSelectionSummary();
   });
 
-  // =========================================================
-  // DOWNLOAD ENQUEUE & EXECUTION
-  // =========================================================
+  // Enqueue Downloads
   btnDownloadSelected.addEventListener("click", async () => {
     if (state.selectedKeys.size === 0) return;
 
@@ -349,8 +420,6 @@ document.addEventListener("DOMContentLoaded", () => {
       const res = await resp.json();
       if (resp.ok) {
         showNotice(`✅ Đã đưa ${res.enqueued} video vào hàng đợi tải xuống!`, "success", 4000);
-
-        // Switch to Queue tab
         document.querySelector('.nav-tab[data-tab="tab-queue"]').click();
         startQueuePolling();
       } else {
@@ -360,12 +429,73 @@ document.addEventListener("DOMContentLoaded", () => {
       showNotice(`Lỗi mạng khi tải: ${e.message}`, "error");
     } finally {
       btnDownloadSelected.disabled = false;
-      btnDownloadSelected.innerHTML = `<span>⬇️</span> TẢI VIDEO ĐÃ CHỌN (<span id="btn-download-count">${state.selectedKeys.size}</span>)`;
+      btnDownloadSelected.innerHTML = `<span>⬇️</span> CHỈ TẢI VỀ (<span id="btn-download-count">${state.selectedKeys.size}</span>)`;
     }
   });
 
+  // Tải & Tự Động Vietsub + Lồng Tiếng (Search Tab)
+  async function triggerSearchDubbing(itemsToDub) {
+    if (!itemsToDub || itemsToDub.length === 0) return;
+
+    const voiceId = selectSearchVoice ? selectSearchVoice.value : "vi-VN-HoaiMyNeural";
+    const hardsub = cbSearchHardsub ? cbSearchHardsub.checked : true;
+
+    if (btnSearchBatchDubbing) {
+      btnSearchBatchDubbing.disabled = true;
+      btnSearchBatchDubbing.innerHTML = `<span>⏳</span> Đang khởi chạy...`;
+    }
+
+    const enqueuePayload = {
+      items: itemsToDub.map((v) => ({
+        dedup_key: v.dedup_key,
+        title: v.title,
+        platform: v.source_platform,
+        item_id: v.source_item_id,
+      })),
+      auto_dub: true,
+      voice_id: voiceId,
+      hardsub: hardsub,
+    };
+
+    try {
+      const resp = await fetch("/api/download/enqueue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(enqueuePayload),
+      });
+
+      const res = await resp.json();
+      if (resp.ok) {
+        showNotice(`🎙️ Đã khởi chạy Tải & Vietsub + Lồng tiếng cho ${res.enqueued + res.skipped} video!`, "success", 5000);
+        state.selectedKeys.clear();
+        updateSelectionSummary();
+
+        // Chuyển sang Tab 4 để theo dõi tiến trình
+        document.querySelector('.nav-tab[data-tab="tab-dubbing"]').click();
+        startDubbingPolling();
+        startQueuePolling();
+      } else {
+        showNotice(`Lỗi khởi chạy: ${res.detail}`, "error");
+      }
+    } catch (e) {
+      showNotice(`Lỗi mạng: ${e.message}`, "error");
+    } finally {
+      if (btnSearchBatchDubbing) {
+        btnSearchBatchDubbing.disabled = false;
+        btnSearchBatchDubbing.innerHTML = `<span>🎙️</span> VIETSUB + LỒNG TIẾNG ĐÃ CHỌN (<span id="btn-search-dubbing-count">${state.selectedKeys.size}</span>)`;
+      }
+    }
+  }
+
+  if (btnSearchBatchDubbing) {
+    btnSearchBatchDubbing.addEventListener("click", () => {
+      const selectedItems = state.searchResults.filter((v) => state.selectedKeys.has(v.dedup_key));
+      triggerSearchDubbing(selectedItems);
+    });
+  }
+
   // =========================================================
-  // QUEUE MONITORING
+  // TAB 2: DOWNLOAD QUEUE MONITORING
   // =========================================================
   async function fetchQueue() {
     try {
@@ -466,7 +596,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // =========================================================
-  // DOWNLOAD HISTORY & DISK SYNC
+  // TAB 3: DOWNLOAD HISTORY & MULTI-SELECT VIETSUB + DUBBING
   // =========================================================
   async function fetchHistory() {
     try {
@@ -476,9 +606,21 @@ document.addEventListener("DOMContentLoaded", () => {
       renderHistoryTable(state.historyItems);
       badgeHistoryCount.textContent = data.stats?.downloaded || 0;
       historySummaryStats.textContent = `Đã tải: ${data.stats?.downloaded || 0} video | Thất bại: ${data.stats?.failed || 0} | File bị mất: ${data.stats?.file_missing || 0}`;
+      updateHistorySelectionSummary();
     } catch (e) {
       console.error("History fetch error:", e);
     }
+  }
+
+  function updateHistorySelectionSummary() {
+    const count = state.selectedHistoryKeys.size;
+    historySelectionText.textContent = `Đã chọn: ${count} video`;
+    btnDubbingCount.textContent = count;
+    btnBatchDubbing.disabled = count === 0;
+
+    // Sync header checkbox
+    const totalSelectable = state.historyItems.filter((i) => i.file_exists_on_disk).length;
+    thHistorySelectAll.checked = totalSelectable > 0 && count === totalSelectable;
   }
 
   function renderHistoryTable(items) {
@@ -496,15 +638,48 @@ document.addEventListener("DOMContentLoaded", () => {
       const thumbUrl = item.thumbnail_url || "https://images.unsplash.com/photo-1536240478700-b869070f9279?w=200";
       const sizeStr = formatBytes(item.file_size);
       const durationStr = formatDuration(item.duration_seconds);
-      const timeStr = item.download_completed_time
-        ? new Date(item.download_completed_time).toLocaleString("vi-VN")
-        : "--";
+      const isSelected = state.selectedHistoryKeys.has(item.dedup_key);
 
       const diskStatus = item.file_exists_on_disk
         ? `<span class="status-tag downloaded">🟢 File tồn tại</span>`
-        : `<span class="status-tag failed">🔴 File bị mất/đã xóa</span>`;
+        : `<span class="status-tag failed">🔴 Mất file</span>`;
+
+      // Dubbing Status Badge
+      let dubStatusBadge = `<span class="status-tag discovered">Chưa xử lý</span>`;
+      if (item.process_status === "COMPLETED") {
+        dubStatusBadge = `<span class="status-tag downloaded" style="background:#065f46;border-color:#10b981;">✅ Đã hoàn tất</span>`;
+      } else if (item.process_status === "PROCESSING") {
+        const stepName = getStepDisplayName(item.process_step);
+        dubStatusBadge = `<span class="status-tag processing">⏳ ${item.process_progress}% (${item.process_step})</span>`;
+      } else if (item.process_status === "QUEUED") {
+        dubStatusBadge = `<span class="status-tag processing">⏳ Trong hàng đợi</span>`;
+      } else if (item.process_status === "FAILED") {
+        dubStatusBadge = `<span class="status-tag failed" title="${item.process_error || ''}">❌ Lỗi</span>`;
+      }
+
+      // Action Buttons
+      let actionBtns = ``;
+      if (item.process_status === "COMPLETED" && item.dubbed_video_path) {
+        const videoBasename = item.dubbed_video_path.split(/[\\/]/).pop();
+        const srtBasename = item.vietsub_srt_path ? item.vietsub_srt_path.split(/[\\/]/).pop() : null;
+        actionBtns = `
+          <button class="btn-sm btn-purple btn-preview" data-title="${encodeURIComponent(item.original_title)}" data-video="${videoBasename}" data-srt="${srtBasename || ''}">🎬 Xem video</button>
+          ${srtBasename ? `<a href="/api/dubbing/file/${encodeURIComponent(srtBasename)}" download class="btn-sm btn-outline" style="text-decoration:none;">📄 SRT</a>` : ""}
+        `;
+      } else if (item.file_exists_on_disk && item.process_status !== "PROCESSING" && item.process_status !== "QUEUED") {
+        actionBtns = `
+          <button class="btn-sm btn-outline btn-single-dub" data-key="${item.dedup_key}">🎙️ Vietsub + Lồng tiếng</button>
+        `;
+      } else if (item.process_status === "PROCESSING" || item.process_status === "QUEUED") {
+        actionBtns = `<span style="font-size:12px;color:#c084fc;">Đang xử lý...</span>`;
+      } else {
+        actionBtns = `<span style="font-size:12px;color:var(--text-dim);">--</span>`;
+      }
 
       row.innerHTML = `
+        <td>
+          ${item.file_exists_on_disk ? `<input type="checkbox" class="history-select-cb" data-key="${item.dedup_key}" ${isSelected ? "checked" : ""}>` : `<span style="color:var(--text-dim);">-</span>`}
+        </td>
         <td><img src="${thumbUrl}" class="table-thumb" loading="lazy" onerror="this.src='https://images.unsplash.com/photo-1536240478700-b869070f9279?w=200'"></td>
         <td>
           <div style="font-weight:600;color:#fff;">${item.original_title}</div>
@@ -512,22 +687,306 @@ document.addEventListener("DOMContentLoaded", () => {
         </td>
         <td style="font-family:var(--font-mono);font-size:12px;">${durationStr || "--"}</td>
         <td style="font-family:var(--font-mono);font-size:12px;color:#38bdf8;">${sizeStr}</td>
-        <td style="font-size:12px;color:var(--text-muted);">${timeStr}</td>
         <td>${diskStatus}</td>
+        <td>${dubStatusBadge}</td>
         <td>
-          <a href="${item.canonical_url}" target="_blank" rel="noopener" class="btn-sm btn-outline" style="text-decoration:none;">Xem gốc ↗</a>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${actionBtns}
+          </div>
         </td>
       `;
+
+      // Checkbox listener
+      const cb = row.querySelector(".history-select-cb");
+      if (cb) {
+        cb.addEventListener("change", (e) => {
+          if (e.target.checked) {
+            state.selectedHistoryKeys.add(item.dedup_key);
+          } else {
+            state.selectedHistoryKeys.delete(item.dedup_key);
+          }
+          updateHistorySelectionSummary();
+        });
+      }
+
+      // Single dub trigger
+      const btnSingleDub = row.querySelector(".btn-single-dub");
+      if (btnSingleDub) {
+        btnSingleDub.addEventListener("click", () => {
+          triggerDubbingBatch([item.dedup_key]);
+        });
+      }
+
+      // Preview Video modal trigger
+      const btnPreview = row.querySelector(".btn-preview");
+      if (btnPreview) {
+        btnPreview.addEventListener("click", () => {
+          const title = decodeURIComponent(btnPreview.dataset.title);
+          const videoName = btnPreview.dataset.video;
+          const srtName = btnPreview.dataset.srt;
+          openVideoPlayerModal(title, videoName, srtName);
+        });
+      }
 
       historyTableBody.appendChild(row);
     });
   }
 
+  // Multi-select history buttons
+  btnHistorySelectAll.addEventListener("click", () => {
+    state.historyItems.forEach((item) => {
+      if (item.file_exists_on_disk) {
+        state.selectedHistoryKeys.add(item.dedup_key);
+      }
+    });
+    document.querySelectorAll(".history-select-cb").forEach((cb) => (cb.checked = true));
+    updateHistorySelectionSummary();
+  });
+
+  btnHistoryDeselectAll.addEventListener("click", () => {
+    state.selectedHistoryKeys.clear();
+    document.querySelectorAll(".history-select-cb").forEach((cb) => (cb.checked = false));
+    updateHistorySelectionSummary();
+  });
+
+  thHistorySelectAll.addEventListener("change", (e) => {
+    if (e.target.checked) {
+      btnHistorySelectAll.click();
+    } else {
+      btnHistoryDeselectAll.click();
+    }
+  });
+
   btnRefreshHistory.addEventListener("click", fetchHistory);
 
-  // Initial loads
+  // Trigger batch dubbing
+  async function triggerDubbingBatch(dedupKeys) {
+    if (!dedupKeys || dedupKeys.length === 0) return;
+
+    const voiceId = selectVoice.value;
+    const hardsub = cbHardsub.checked;
+
+    btnBatchDubbing.disabled = true;
+    btnBatchDubbing.textContent = "⏳ Đang khởi chạy Vietsub & Lồng tiếng...";
+
+    try {
+      const resp = await fetch("/api/dubbing/enqueue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dedup_keys: dedupKeys,
+          voice_id: voiceId,
+          hardsub: hardsub,
+          ducking_volume: 0.20,
+        }),
+      });
+
+      const res = await resp.json();
+      if (resp.ok) {
+        showNotice(`🎙️ Đã đưa ${res.enqueued_count} video vào hàng đợi Vietsub & Lồng tiếng AI!`, "success", 4000);
+        state.selectedHistoryKeys.clear();
+        updateHistorySelectionSummary();
+
+        // Switch to Dubbing tab
+        document.querySelector('.nav-tab[data-tab="tab-dubbing"]').click();
+        startDubbingPolling();
+      } else {
+        showNotice(`Lỗi đưa vào hàng đợi: ${res.detail}`, "error");
+      }
+    } catch (e) {
+      showNotice(`Lỗi mạng: ${e.message}`, "error");
+    } finally {
+      btnBatchDubbing.disabled = false;
+      btnBatchDubbing.innerHTML = `<span>🎙️</span> VIETSUB + LỒNG TIẾNG ĐÃ CHỌN (<span id="btn-dubbing-count">${state.selectedHistoryKeys.size}</span>)`;
+    }
+  }
+
+  btnBatchDubbing.addEventListener("click", () => {
+    triggerDubbingBatch(Array.from(state.selectedHistoryKeys));
+  });
+
+  // =========================================================
+  // TAB 4: VIETSUB & DUBBING QUEUE MONITORING
+  // =========================================================
+  async function fetchDubbingQueue() {
+    try {
+      const resp = await fetch("/api/dubbing/queue");
+      const data = await resp.json();
+      state.dubbingQueueItems = data.queue || [];
+      renderDubbingTable(state.dubbingQueueItems);
+
+      const activeCount = state.dubbingQueueItems.filter(
+        (i) => i.status === "PROCESSING" || i.status === "QUEUED"
+      ).length;
+      badgeDubbingCount.textContent = activeCount;
+    } catch (e) {
+      console.error("Dubbing queue error:", e);
+    }
+  }
+
+  function renderDubbingTable(tasks) {
+    if (tasks.length === 0) {
+      dubbingEmpty.style.display = "block";
+      dubbingTableBody.innerHTML = "";
+      return;
+    }
+
+    dubbingEmpty.style.display = "none";
+    dubbingTableBody.innerHTML = "";
+
+    tasks.forEach((t, idx) => {
+      const row = document.createElement("tr");
+
+      const voiceLabel = t.voice_id.includes("Nam") ? "Nam Minh (Nam)" : "Hoài My (Nữ)";
+      const stepName = getStepDisplayName(t.step);
+
+      let statusBadge = `<span class="status-tag processing">Đang chờ</span>`;
+      if (t.status === "PROCESSING") {
+        statusBadge = `<span class="status-tag processing">⏳ Đang xử lý</span>`;
+      } else if (t.status === "COMPLETED") {
+        statusBadge = `<span class="status-tag downloaded">✅ Hoàn tất</span>`;
+      } else if (t.status === "FAILED") {
+        statusBadge = `<span class="status-tag failed" title="${t.error_message || ''}">❌ Thất bại</span>`;
+      }
+
+      // Result Actions
+      let resultCol = ``;
+      if (t.status === "COMPLETED" && t.dubbed_video_path) {
+        const videoBasename = t.dubbed_video_path.split(/[\\/]/).pop();
+        const srtBasename = t.srt_path ? t.srt_path.split(/[\\/]/).pop() : null;
+        resultCol = `
+          <button class="btn-sm btn-purple btn-preview" data-title="${encodeURIComponent(t.title)}" data-video="${videoBasename}" data-srt="${srtBasename || ''}">🎬 Xem video</button>
+          ${srtBasename ? `<a href="/api/dubbing/file/${encodeURIComponent(srtBasename)}" download class="btn-sm btn-outline" style="text-decoration:none;">📄 SRT</a>` : ""}
+        `;
+      } else if (t.status === "FAILED") {
+        resultCol = `
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <span style="font-size:11px;color:var(--accent-rose);">${t.error_message ? t.error_message.slice(0, 45) + '...' : 'Lỗi'}</span>
+            <button class="btn-sm btn-outline btn-retry-dub" data-key="${t.dedup_key}" style="padding:3px 8px;font-size:11px;">🔄 Thử lại</button>
+          </div>
+        `;
+      } else {
+        resultCol = `<span style="font-size:12px;color:var(--text-dim);font-family:var(--font-mono);">Đang chạy pipeline...</span>`;
+      }
+
+      row.innerHTML = `
+        <td style="font-family:var(--font-mono);color:var(--text-dim);">${idx + 1}</td>
+        <td>
+          <div style="font-weight:600;color:#fff;">${t.title}</div>
+          <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">${t.dedup_key}</div>
+        </td>
+        <td><span class="status-tag" style="background:#1e1b4b;color:#c084fc;border:1px solid #4338ca;">${voiceLabel}</span></td>
+        <td>
+          <div class="progress-container">
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill" style="width: ${t.progress}%; background: linear-gradient(90deg, #7c3aed, #c084fc);"></div>
+            </div>
+            <div class="progress-meta">
+              <span style="color:#c084fc;font-weight:600;">${stepName}</span>
+              <span>${t.progress}%</span>
+            </div>
+          </div>
+        </td>
+        <td>${statusBadge}</td>
+        <td>
+          <div style="display:flex;gap:6px;align-items:center;">
+            ${resultCol}
+          </div>
+        </td>
+      `;
+
+      const btnPreview = row.querySelector(".btn-preview");
+      if (btnPreview) {
+        btnPreview.addEventListener("click", () => {
+          const title = decodeURIComponent(btnPreview.dataset.title);
+          const videoName = btnPreview.dataset.video;
+          const srtName = btnPreview.dataset.srt;
+          openVideoPlayerModal(title, videoName, srtName);
+        });
+      }
+
+      const btnRetryDub = row.querySelector(".btn-retry-dub");
+      if (btnRetryDub) {
+        btnRetryDub.addEventListener("click", async () => {
+          const key = btnRetryDub.dataset.key;
+          try {
+            const resp = await fetch(`/api/dubbing/retry/${encodeURIComponent(key)}`, { method: "POST" });
+            if (resp.ok) {
+              showNotice("🔄 Đang thử lại Vietsub + Lồng tiếng...", "info");
+              fetchDubbingQueue();
+            } else {
+              const err = await resp.json();
+              showNotice(`Lỗi: ${err.detail}`, "error");
+            }
+          } catch (e) {
+            showNotice(`Lỗi mạng: ${e.message}`, "error");
+          }
+        });
+      }
+
+      dubbingTableBody.appendChild(row);
+    });
+  }
+
+  btnRefreshDubbingQueue.addEventListener("click", fetchDubbingQueue);
+
+  function startDubbingPolling() {
+    if (state.dubbingPollInterval) clearInterval(state.dubbingPollInterval);
+    fetchDubbingQueue();
+    state.dubbingPollInterval = setInterval(() => {
+      fetchDubbingQueue();
+      // Also sync history table in background if on History tab
+      if (state.activeTab === "tab-history") {
+        fetchHistory();
+      }
+    }, 2500);
+  }
+
+  // =========================================================
+  // MODAL VIDEO PLAYER
+  // =========================================================
+  function openVideoPlayerModal(title, videoBasename, srtBasename) {
+    modalTitle.textContent = title;
+    modalFileInfo.textContent = `File: ${videoBasename}`;
+    playerVideo.src = `/api/dubbing/file/${encodeURIComponent(videoBasename)}`;
+
+    modalDownloadVideo.href = `/api/dubbing/file/${encodeURIComponent(videoBasename)}`;
+    modalDownloadVideo.download = videoBasename;
+
+    if (srtBasename) {
+      modalDownloadSrt.style.display = "inline-flex";
+      modalDownloadSrt.href = `/api/dubbing/file/${encodeURIComponent(srtBasename)}`;
+      modalDownloadSrt.download = srtBasename;
+    } else {
+      modalDownloadSrt.style.display = "none";
+    }
+
+    videoModal.style.display = "flex";
+    playerVideo.play().catch(() => { });
+  }
+
+  function closeVideoPlayerModal() {
+    playerVideo.pause();
+    playerVideo.src = "";
+    videoModal.style.display = "none";
+  }
+
+  btnCloseModal.addEventListener("click", closeVideoPlayerModal);
+  videoModal.addEventListener("click", (e) => {
+    if (e.target === videoModal) closeVideoPlayerModal();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && videoModal.style.display === "flex") {
+      closeVideoPlayerModal();
+    }
+  });
+
+  // =========================================================
+  // INITIAL LOADS
+  // =========================================================
   fetchQueue();
   fetchHistory();
-  // Auto-run initial search so user sees live trending short dramas right away!
+  fetchDubbingQueue();
   runSearch();
+  startDubbingPolling();
 });

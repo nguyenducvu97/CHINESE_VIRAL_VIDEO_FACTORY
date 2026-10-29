@@ -23,11 +23,15 @@ from src.discovery.db import DownloadStatus, VideoCatalogDB
 from src.discovery.dedup import DeduplicationStore
 from src.discovery.service import DiscoveryService
 from src.downloader.queue_manager import DEFAULT_DOWNLOAD_DIR, DownloadQueueManager
+from src.dubbing.adapters.edge_tts_adapter import EdgeTTSAdapter
 from src.dubbing.adapters.mock_tts import MockTTSAdapter
+from src.dubbing.batch_processor import BatchDubbingManager, SUPPORTED_VOICES
 from src.dubbing.service import DubbingService
 from src.rendering.ffmpeg_worker import FFmpegRenderWorker
 from src.scoring.viral_scorer import ViralScorer
+from src.subtitle.adapters.google_translate_adapter import GoogleTranslateAdapter
 from src.subtitle.adapters.glossary_translator import GlossaryTranslationAdapter
+from src.subtitle.adapters.whisper_asr import WhisperASRAdapter
 from src.subtitle.adapters.mock_asr import MockASRAdapter
 from src.subtitle.cache import SubtitleCache
 from src.subtitle.service import SubtitleService
@@ -83,6 +87,14 @@ download_queue_mgr = DownloadQueueManager(
     default_output_dir=DEFAULT_DOWNLOAD_DIR,
     max_concurrent=2,
 )
+batch_dubbing_mgr = BatchDubbingManager(
+    catalog_db=catalog_db,
+    asr_adapter=WhisperASRAdapter(model_name="base"),
+    translation_adapter=GoogleTranslateAdapter(),
+    tts_adapter=EdgeTTSAdapter(),
+    output_dir=DEFAULT_DOWNLOAD_DIR / "dubbed",
+    max_workers=1,
+)
 
 # Pipeline Singletons
 dedup_store = DeduplicationStore(storage_path=DISCOVERED_PATH)
@@ -134,6 +146,16 @@ class EnqueueItem(BaseModel):
 
 class EnqueueRequest(BaseModel):
     items: List[EnqueueItem]
+    auto_dub: bool = False
+    voice_id: str = "vi-VN-HoaiMyNeural"
+    hardsub: bool = True
+
+
+class DubbingEnqueueRequest(BaseModel):
+    dedup_keys: List[str]
+    voice_id: str = "vi-VN-HoaiMyNeural"
+    hardsub: bool = True
+    ducking_volume: float = 0.20
 
 
 # -------------------------------------------------------------
@@ -191,7 +213,7 @@ def search_videos_endpoint(req: SearchRequest):
 
 @app.post("/api/download/enqueue")
 def enqueue_downloads_endpoint(req: EnqueueRequest):
-    """Enqueue selected videos for bounded-concurrency download."""
+    """Enqueue selected videos for bounded-concurrency download (with optional auto-dubbing)."""
     enqueued_count = 0
     skipped_count = 0
     tasks_info = []
@@ -202,6 +224,12 @@ def enqueue_downloads_endpoint(req: EnqueueRequest):
         if rec and rec["download_status"] == DownloadStatus.DOWNLOADED:
             fpath = rec.get("downloaded_file_path")
             if fpath and os.path.exists(fpath) and os.path.getsize(fpath) > 0:
+                if req.auto_dub:
+                    batch_dubbing_mgr.enqueue_video(
+                        dedup_key=item.dedup_key,
+                        voice_id=req.voice_id,
+                        hardsub=req.hardsub,
+                    )
                 skipped_count += 1
                 continue
 
@@ -211,12 +239,24 @@ def enqueue_downloads_endpoint(req: EnqueueRequest):
 
         resolver = _make_resolver(item.platform, item.item_id)
 
+        # Build post-download callback if auto-dubbing requested
+        on_complete = None
+        if req.auto_dub:
+            def _make_auto_dub_cb(dkey: str, vid: str, hsub: bool):
+                return lambda t: batch_dubbing_mgr.enqueue_video(
+                    dedup_key=dkey,
+                    voice_id=vid,
+                    hardsub=hsub,
+                )
+            on_complete = _make_auto_dub_cb(item.dedup_key, req.voice_id, req.hardsub)
+
         task = download_queue_mgr.enqueue(
             dedup_key=item.dedup_key,
             title=item.title,
             platform=item.platform,
             item_id=item.item_id,
             stream_resolver=resolver,
+            on_complete_callback=on_complete,
         )
         enqueued_count += 1
         tasks_info.append(task.to_dict())
@@ -225,12 +265,13 @@ def enqueue_downloads_endpoint(req: EnqueueRequest):
         "DOWNLOAD_ENQUEUE",
         f"{enqueued_count} items",
         "SUCCESS",
-        f"Enqueued: {enqueued_count}, Skipped (already downloaded): {skipped_count}",
+        f"Enqueued: {enqueued_count}, Skipped: {skipped_count}, AutoDub: {req.auto_dub}",
     )
 
     return {
         "enqueued": enqueued_count,
         "skipped": skipped_count,
+        "auto_dub": req.auto_dub,
         "tasks": tasks_info,
     }
 
@@ -277,6 +318,88 @@ def open_downloads_folder():
         return {"status": "success", "folder": folder_str}
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to open directory: {e}")
+
+
+# -------------------------------------------------------------
+# VIETSUB & DUBBING BATCH ENDPOINTS
+# -------------------------------------------------------------
+
+@app.get("/api/dubbing/voices")
+def get_supported_voices():
+    """Return available high quality Vietnamese neural voices."""
+    return {"voices": SUPPORTED_VOICES}
+
+
+@app.post("/api/dubbing/enqueue")
+def enqueue_dubbing_endpoint(req: DubbingEnqueueRequest):
+    """Enqueue single or multiple downloaded videos for Vietsub + Dubbing."""
+    if not req.dedup_keys:
+        raise HTTPException(status_code=400, detail="No videos specified for dubbing")
+
+    enqueued_items = batch_dubbing_mgr.enqueue_batch(
+        dedup_keys=req.dedup_keys,
+        voice_id=req.voice_id,
+        hardsub=req.hardsub,
+        ducking_volume=req.ducking_volume,
+    )
+    log_operation(
+        "DUBBING_ENQUEUE",
+        f"{len(enqueued_items)} items",
+        "SUCCESS",
+        f"Voice: {req.voice_id}, Hardsub: {req.hardsub}",
+    )
+    return {
+        "status": "success",
+        "enqueued_count": len(enqueued_items),
+        "items": [it.model_dump() for it in enqueued_items],
+    }
+
+
+@app.get("/api/dubbing/queue")
+def get_dubbing_queue():
+    """Get active in-memory dubbing queue and recent progress."""
+    return {"queue": batch_dubbing_mgr.list_queue()}
+
+
+@app.post("/api/dubbing/retry/{dedup_key:path}")
+def retry_dubbing_endpoint(dedup_key: str):
+    """Retry a failed dubbing task."""
+    item = batch_dubbing_mgr.enqueue_video(dedup_key)
+    return {"status": "success", "item": item.model_dump()}
+
+
+@app.get("/api/dubbing/file/{filename:path}")
+def serve_dubbed_file(filename: str):
+    """Stream or download rendered video or SRT file."""
+    dubbed_dir = DEFAULT_DOWNLOAD_DIR / "dubbed"
+    file_path = (dubbed_dir / filename).resolve()
+    # Path traversal protection
+    if not str(file_path).startswith(str(dubbed_dir.resolve())):
+        raise HTTPException(status_code=403, detail="Forbidden file access")
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="File not found")
+
+    media_type = "video/mp4" if file_path.suffix.lower() == ".mp4" else "text/plain"
+    return FileResponse(file_path, media_type=media_type, filename=file_path.name)
+
+
+@app.post("/api/open-dubbed")
+def open_dubbed_folder():
+    """Open the dubbed output folder in OS File Explorer."""
+    dubbed_dir = DEFAULT_DOWNLOAD_DIR / "dubbed"
+    dubbed_dir.mkdir(parents=True, exist_ok=True)
+    folder_str = str(dubbed_dir)
+    try:
+        if sys.platform == "win32":
+            os.startfile(folder_str)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", folder_str])
+        else:
+            subprocess.Popen(["xdg-open", folder_str])
+        return {"status": "success", "folder": folder_str}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to open directory: {e}")
+
 
 
 # -------------------------------------------------------------

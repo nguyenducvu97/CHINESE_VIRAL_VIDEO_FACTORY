@@ -33,6 +33,14 @@ class DownloadStatus:
     FILE_MISSING = "FILE_MISSING"
 
 
+class ProcessStatus:
+    NOT_PROCESSED = "NOT_PROCESSED"
+    QUEUED = "QUEUED"
+    PROCESSING = "PROCESSING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+
+
 class VideoCatalogDB:
     """Persistent SQLite database manager for video discovery, deduplication, and download history."""
 
@@ -93,6 +101,23 @@ class VideoCatalogDB:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_videos_platform_item ON videos(source_platform, source_item_id)"
                 )
+                
+                # Migrations for subtitle & dubbing fields
+                new_columns = [
+                    ("vietsub_srt_path", "TEXT"),
+                    ("dubbed_video_path", "TEXT"),
+                    ("process_status", "TEXT DEFAULT 'NOT_PROCESSED'"),
+                    ("process_step", "TEXT DEFAULT 'idle'"),
+                    ("process_progress", "INTEGER DEFAULT 0"),
+                    ("process_error", "TEXT"),
+                    ("process_completed_time", "TEXT"),
+                ]
+                for col_name, col_type in new_columns:
+                    try:
+                        conn.execute(f"ALTER TABLE videos ADD COLUMN {col_name} {col_type}")
+                    except sqlite3.OperationalError:
+                        pass  # column already exists
+                        
                 conn.commit()
 
     def upsert_discovered_item(
@@ -388,4 +413,56 @@ class VideoCatalogDB:
                     elif st == DownloadStatus.FILE_MISSING:
                         stats["file_missing"] = cnt
         return stats
+
+    def update_processing_status(
+        self,
+        dedup_key: str,
+        status: str,
+        step: str = "idle",
+        progress: int = 0,
+        error: Optional[str] = None,
+    ) -> bool:
+        """Update processing status, current pipeline step, progress percentage, and error."""
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE videos SET
+                        process_status = ?,
+                        process_step = ?,
+                        process_progress = ?,
+                        process_error = ?
+                    WHERE dedup_key = ?
+                    """,
+                    (status, step, progress, error, dedup_key),
+                )
+                conn.commit()
+                return True
+
+    def record_processing_completed(
+        self,
+        dedup_key: str,
+        srt_path: str,
+        dubbed_video_path: str,
+    ) -> bool:
+        """Mark video Vietsub + Dubbing processing as completed."""
+        now_iso = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute(
+                    """
+                    UPDATE videos SET
+                        process_status = ?,
+                        process_step = 'done',
+                        process_progress = 100,
+                        vietsub_srt_path = ?,
+                        dubbed_video_path = ?,
+                        process_completed_time = ?,
+                        process_error = NULL
+                    WHERE dedup_key = ?
+                    """,
+                    (ProcessStatus.COMPLETED, srt_path, dubbed_video_path, now_iso, dedup_key),
+                )
+                conn.commit()
+                return True
 

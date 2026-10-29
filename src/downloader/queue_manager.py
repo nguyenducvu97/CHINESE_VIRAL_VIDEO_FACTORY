@@ -113,6 +113,7 @@ class DownloadTask:
         self.item_id = item_id
         self.stream_resolver = stream_resolver
         self.output_dir = output_dir
+        self.on_complete_callback: Optional[Callable[["DownloadTask"], None]] = None
 
         self.status: str = DownloadStatus.QUEUED
         self.progress_percent: float = 0.0
@@ -167,6 +168,7 @@ class DownloadQueueManager:
         item_id: str,
         stream_resolver: Callable[[], Dict[str, Any]],
         output_dir: Optional[Path] = None,
+        on_complete_callback: Optional[Callable[["DownloadTask"], None]] = None,
     ) -> DownloadTask:
         """Add a video to the download queue."""
         out_dir = output_dir or self.default_output_dir
@@ -201,6 +203,7 @@ class DownloadQueueManager:
                 stream_resolver=stream_resolver,
                 output_dir=out_dir,
             )
+            task.on_complete_callback = on_complete_callback
             self._tasks[dedup_key] = task
             self.catalog_db.record_download_queued(dedup_key)
 
@@ -304,6 +307,13 @@ class DownloadQueueManager:
                 final_file.stat().st_size,
             )
             logger.info(f"Download completed successfully: {final_file} ({task.downloaded_bytes} bytes)")
+
+            # Step 7: Trigger post-download callback if configured (e.g. Auto-Dubbing)
+            if task.on_complete_callback:
+                try:
+                    task.on_complete_callback(task)
+                except Exception as cb_err:
+                    logger.error(f"Post-download callback failed for {task.dedup_key}: {cb_err}")
 
         except Exception as e:
             err_msg = str(e)

@@ -164,3 +164,23 @@ def test_api_download_queue_and_history(client):
     h_data = h_res.json()
     assert "stats" in h_data
     assert "history" in h_data
+
+
+def test_api_dubbing_endpoints(client):
+    """Verify dubbing voice list, queue inspection, and batch enqueue."""
+    # 1. Get voices
+    v_res = client.get("/api/dubbing/voices")
+    assert v_res.status_code == 200
+    voices = v_res.json()["voices"]
+    assert len(voices) >= 2
+    assert any("HoaiMy" in v["id"] for v in voices)
+
+    # 2. Get dubbing queue
+    q_res = client.get("/api/dubbing/queue")
+    assert q_res.status_code == 200
+    assert "queue" in q_res.json()
+
+    # 3. Reject empty batch enqueue
+    empty_res = client.post("/api/dubbing/enqueue", json={"dedup_keys": []})
+    assert empty_res.status_code == 400
+
