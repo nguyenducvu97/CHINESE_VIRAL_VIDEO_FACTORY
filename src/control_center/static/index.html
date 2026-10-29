@@ -3,121 +3,232 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>CVVF Control Center — Bảng Điều Khiển Xưởng Video Trung Quốc</title>
+  <title>CVVF — Video Discovery & Download Tool (MVP v1.0)</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/static/index.css">
 </head>
 <body>
 
-  <!-- Top App Navigation & Header -->
+  <!-- Top Navigation Header -->
   <header class="app-header">
-    <div class="brand-wrapper">
-      <div class="brand-logo-badge">⚡</div>
+    <div class="brand-group">
+      <div class="brand-icon">🎬</div>
       <div>
-        <h1 class="brand-title">CHINESE VIRAL VIDEO FACTORY</h1>
-        <div class="brand-tagline">Hệ Thống Tự Động Hóa Xử Lý Video Độc Lập — Namespace: cvvf</div>
+        <h1 class="brand-name">CHINESE VIRAL VIDEO FACTORY</h1>
+        <div class="brand-subtitle">Video Discovery & Download MVP v1.0 — Local-first & Zero Cost</div>
       </div>
     </div>
 
-    <div class="header-stats">
-      <div class="stat-pill" id="stat-isolation">
-        <div class="pulse-dot"></div>
-        <span>Port 3080 &bull; CÁCH LY 100%</span>
-      </div>
+    <!-- Navigation Tabs -->
+    <nav class="nav-tabs">
+      <button class="nav-tab active" data-tab="tab-search">
+        <span>🔍</span> Tìm Kiếm Video
+      </button>
+      <button class="nav-tab" data-tab="tab-queue">
+        <span>⏳</span> Hàng Đợi Tải <span class="badge" id="badge-queue-count">0</span>
+      </button>
+      <button class="nav-tab" data-tab="tab-history">
+        <span>📁</span> Video Đã Tải <span class="badge" id="badge-history-count">0</span>
+      </button>
+    </nav>
 
-      <div class="stat-pill" id="stat-budget">
-        <span style="color: var(--text-dim);">Ngân sách:</span>
-        <strong style="color: var(--accent-emerald);">$0.00 / $0.00 USD</strong>
-      </div>
-
-      <button id="btn-trigger-discovery" class="btn-primary">
-        <span>🔍</span> Quét Video Nguồn
+    <!-- Header Actions -->
+    <div class="header-actions">
+      <button id="btn-open-folder" class="btn-secondary" title="Mở thư mục lưu trữ video trên máy tính">
+        <span>📂</span> Mở Thư Mục Downloads
       </button>
     </div>
   </header>
 
-  <!-- Main Container -->
-  <main class="container">
+  <!-- Notification Banner -->
+  <div id="notice-banner" class="notice-banner" style="display: none;"></div>
 
-    <!-- Filters & Action Toolbar -->
-    <section class="control-bar">
-      <div class="filter-group">
-        <select id="filter-platform" class="select-control">
-          <option value="">Tất cả nền tảng</option>
-          <option value="bilibili">Bilibili</option>
-          <option value="douyin">Douyin</option>
-          <option value="kuaishou">Kuaishou</option>
-        </select>
+  <!-- Main Content Area -->
+  <main class="app-main">
 
-        <select id="filter-rights" class="select-control">
-          <option value="">Tất cả quyền sử dụng</option>
-          <option value="PENDING_VERIFICATION">Chờ xác minh</option>
-          <option value="APPROVED_BY_USER">Người dùng đã duyệt</option>
-          <option value="REJECTED">Đã từ chối</option>
-        </select>
+    <!-- ========================================== -->
+    <!-- TAB 1: TÌM KIẾM VIDEO (SEARCH)             -->
+    <!-- ========================================== -->
+    <section id="tab-search" class="tab-content active">
+      <!-- Search Filter Panel -->
+      <div class="panel filter-panel">
+        <div class="filter-row">
+          <div class="filter-col" style="flex: 1.2;">
+            <label class="filter-label">Nền tảng / Nguồn:</label>
+            <select id="search-platform" class="form-input">
+              <option value="bilibili">Bilibili (Nguồn công khai hoạt động 100%)</option>
+              <option value="douyin">Douyin (Yêu cầu Cookie & Anti-bot)</option>
+              <option value="kuaishou">Kuaishou (Bảo vệ bot chặt chẽ)</option>
+            </select>
+          </div>
 
-        <select id="filter-status" class="select-control">
-          <option value="">Tất cả trạng thái</option>
-          <option value="DISCOVERED">Mới phát hiện</option>
-          <option value="APPROVED_FOR_PUBLISH">Đã duyệt xử lý</option>
-          <option value="RENDERED">Đã render hoàn thiện</option>
-        </select>
+          <div class="filter-col" style="flex: 2;">
+            <label class="filter-label">Từ khóa tìm kiếm:</label>
+            <input type="text" id="search-keyword" class="form-input" value="短剧" placeholder="Nhập từ khóa tiếng Trung hoặc Hán-Việt (vd: 短剧, 搞笑, 影视, 动作)...">
+          </div>
 
-        <input type="text" id="search-query" class="select-control" placeholder="Tìm theo tiêu đề hoặc tác giả..." style="width: 260px;">
+          <div class="filter-col" style="flex: 1.5;">
+            <label class="filter-label">Danh mục nội dung:</label>
+            <select id="search-category" class="form-input">
+              <option value="">Tất cả danh mục</option>
+              <option value="short_film" selected>Phim ngắn (短剧)</option>
+              <option value="drama">Phim bộ / Truyền hình (电视剧)</option>
+              <option value="movie_clip">Trích đoạn phim (电影片段)</option>
+              <option value="comedy">Hài hước (搞笑)</option>
+              <option value="entertainment">Giải trí (娱乐)</option>
+              <option value="romance">Tình cảm (爱情)</option>
+              <option value="action">Hành động (动作)</option>
+              <option value="viral">Thịnh hành hot (热门)</option>
+            </select>
+          </div>
+
+          <div class="filter-col" style="flex: 1.3;">
+            <label class="filter-label">Sắp xếp theo:</label>
+            <select id="search-order" class="form-input">
+              <option value="click" selected>Lượt xem nhiều nhất (Views)</option>
+              <option value="pubdate">Thời gian đăng mới nhất (Latest)</option>
+              <option value="scores">Tương tác cao nhất (Scores)</option>
+              <option value="totalrank">Mặc định xếp hạng (Rank)</option>
+            </select>
+          </div>
+
+          <div class="filter-col" style="flex: 0.8;">
+            <label class="filter-label">Số lượng:</label>
+            <select id="search-limit" class="form-input">
+              <option value="10">10 video</option>
+              <option value="20" selected>20 video</option>
+              <option value="30">30 video</option>
+              <option value="50">50 video</option>
+            </select>
+          </div>
+
+          <div class="filter-col filter-action">
+            <button id="btn-run-search" class="btn-primary">
+              <span>🔍</span> Tìm Kiếm
+            </button>
+          </div>
+        </div>
       </div>
 
-      <div class="filter-group">
-        <button id="btn-refresh" class="btn-outline">
-          🔄 Làm mới
-        </button>
+      <!-- Selection & Action Toolbar -->
+      <div id="selection-bar" class="selection-bar" style="display: none;">
+        <div class="selection-left">
+          <button id="btn-select-all" class="btn-sm btn-outline">✓ Chọn tất cả</button>
+          <button id="btn-deselect-all" class="btn-sm btn-outline">✗ Bỏ chọn</button>
+          <span id="selection-status-text" class="selection-count">Đã chọn: 0 video | Sẵn sàng tải: 0 video</span>
+        </div>
+
+        <div class="selection-right">
+          <button id="btn-download-selected" class="btn-success" disabled>
+            <span>⬇️</span> TẢI VIDEO ĐÃ CHỌN (<span id="btn-download-count">0</span>)
+          </button>
+        </div>
+      </div>
+
+      <!-- Video Grid Results -->
+      <div id="search-loading" class="loading-state" style="display: none;">
+        <div class="spinner"></div>
+        <p>Đang tìm kiếm video thực tế từ nguồn và lọc trùng lặp với database...</p>
+      </div>
+
+      <div id="search-empty" class="empty-state" style="display: none;">
+        <div class="empty-icon">🎬</div>
+        <h3>Chưa có kết quả tìm kiếm</h3>
+        <p>Vui lòng nhập từ khóa và nhấn <strong>Tìm Kiếm</strong> để khám phá video Trung Quốc hot.</p>
+      </div>
+
+      <div id="video-results-grid" class="video-grid">
+        <!-- Dynamically populated video cards -->
       </div>
     </section>
 
-    <!-- Discovered Videos Grid -->
-    <section id="video-grid" class="video-grid">
-      <!-- Video Cards will be injected dynamically -->
+    <!-- ========================================== -->
+    <!-- TAB 2: HÀNG ĐỢI TẢI (DOWNLOAD QUEUE)       -->
+    <!-- ========================================== -->
+    <section id="tab-queue" class="tab-content">
+      <div class="panel queue-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>⏳</span> Danh Sách Video Đang Chờ & Đang Tải
+          </div>
+          <div class="panel-actions">
+            <button id="btn-refresh-queue" class="btn-sm btn-outline">🔄 Làm mới hàng đợi</button>
+          </div>
+        </div>
+
+        <div id="queue-empty" class="empty-state" style="display: none;">
+          <div class="empty-icon">☕</div>
+          <h3>Hàng đợi đang trống</h3>
+          <p>Chọn video tại tab <strong>Tìm Kiếm</strong> và nhấn <strong>Tải video đã chọn</strong> để bắt đầu.</p>
+        </div>
+
+        <div class="table-wrapper">
+          <table class="data-table" id="queue-table">
+            <thead>
+              <tr>
+                <th style="width: 40px;">#</th>
+                <th>Tiêu đề video</th>
+                <th style="width: 130px;">Nền tảng / ID</th>
+                <th style="width: 250px;">Tiến trình tải</th>
+                <th style="width: 120px;">Tốc độ</th>
+                <th style="width: 130px;">Trạng thái</th>
+                <th style="width: 100px;">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="queue-table-body">
+              <!-- Dynamically populated queue items -->
+            </tbody>
+          </table>
+        </div>
+      </div>
     </section>
 
-    <!-- Operations & Audit Log Section -->
-    <section class="audit-panel" id="audit-panel">
-      <h2 class="panel-title">
-        <span>📜</span> Nhật Ký Hoạt Động & Kiểm Toán Tác Vụ
-      </h2>
-      <div style="overflow-x: auto;">
-        <table class="log-table">
-          <thead>
-            <tr>
-              <th>Thời gian (UTC)</th>
-              <th>Hành động</th>
-              <th>Mục tiêu (Target)</th>
-              <th>Trạng thái</th>
-              <th>Chi tiết thực thi</th>
-            </tr>
-          </thead>
-          <tbody id="log-table-body">
-            <!-- Audit rows dynamically inserted -->
-          </tbody>
-        </table>
+    <!-- ========================================== -->
+    <!-- TAB 3: ĐÃ TẢI XUỐNG (DOWNLOAD HISTORY)     -->
+    <!-- ========================================== -->
+    <section id="tab-history" class="tab-content">
+      <div class="panel history-panel">
+        <div class="panel-header">
+          <div class="panel-title">
+            <span>📁</span> Lịch Sử Video Đã Tải Về Máy
+          </div>
+          <div class="panel-actions">
+            <span id="history-summary-stats" class="stats-badge">Tổng số: 0 video</span>
+            <button id="btn-refresh-history" class="btn-sm btn-outline">🔄 Đồng bộ & Kiểm tra đĩa</button>
+            <button id="btn-open-folder-history" class="btn-sm btn-secondary">📂 Mở thư mục tải</button>
+          </div>
+        </div>
+
+        <div id="history-empty" class="empty-state" style="display: none;">
+          <div class="empty-icon">📦</div>
+          <h3>Chưa có video nào được tải về</h3>
+          <p>Các video sau khi tải và vượt qua kiểm tra tính toàn vẹn sẽ được lưu vĩnh viễn tại đây.</p>
+        </div>
+
+        <div class="table-wrapper">
+          <table class="data-table" id="history-table">
+            <thead>
+              <tr>
+                <th style="width: 100px;">Ảnh bìa</th>
+                <th>Tiêu đề video</th>
+                <th style="width: 110px;">Thời lượng</th>
+                <th style="width: 110px;">Dung lượng</th>
+                <th style="width: 180px;">Thời điểm tải</th>
+                <th style="width: 160px;">Xác minh đĩa</th>
+                <th style="width: 130px;">Thao tác</th>
+              </tr>
+            </thead>
+            <tbody id="history-table-body">
+              <!-- Dynamically populated history items -->
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
   </main>
-
-  <!-- Video Details & Actions Modal -->
-  <div id="detail-modal" class="modal-overlay">
-    <div class="modal-content">
-      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px;">
-        <h3 id="modal-title" style="font-size: 18px; font-weight: 700;">Chi Tiết Video & Thẩm Định Bản Quyền</h3>
-        <button id="btn-modal-close" style="background: none; border: none; color: var(--text-muted); font-size: 24px; cursor: pointer;">&times;</button>
-      </div>
-
-      <div id="modal-body">
-        <!-- Injected details -->
-      </div>
-    </div>
-  </div>
 
   <script src="/static/app.js"></script>
 </body>

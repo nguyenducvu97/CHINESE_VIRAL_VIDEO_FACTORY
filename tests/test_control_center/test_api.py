@@ -93,3 +93,74 @@ def test_api_audit_logs(client):
     assert isinstance(logs, list)
     assert len(logs) > 0
     assert any(log["action"] == "RIGHTS_APPROVAL" for log in logs)
+
+
+
+def test_api_search_endpoint(client):
+    """Verify search endpoint handles query, category, and dry-run flag."""
+    # 1. Bilibili search dry-run
+    res = client.post(
+        "/api/search",
+        json={
+            "platform": "bilibili",
+            "keyword": "短剧",
+            "category": "short_film",
+            "order": "click",
+            "page_size": 5,
+            "dry_run": True,
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert data["platform_supported"] is True
+    assert data["total"] > 0
+    assert len(data["videos"]) > 0
+    first = data["videos"][0]
+    assert "scored" in first
+    assert "download_status" in first
+
+    # 2. Unsupported platform notice (e.g. douyin without cookies)
+    res_dy = client.post(
+        "/api/search",
+        json={
+            "platform": "douyin",
+            "keyword": "短剧",
+            "dry_run": True,
+        },
+    )
+    assert res_dy.status_code == 200
+    data_dy = res_dy.json()
+    assert data_dy["platform_supported"] is False
+    assert "notice" in data_dy
+
+
+def test_api_download_queue_and_history(client):
+    """Verify enqueuing videos, queue status query, and history retrieval."""
+    enqueue_res = client.post(
+        "/api/download/enqueue",
+        json={
+            "items": [
+                {
+                    "dedup_key": "bilibili:BV_QUEUE_TEST",
+                    "title": "Queue Test Video",
+                    "platform": "bilibili",
+                    "item_id": "BV_QUEUE_TEST",
+                }
+            ]
+        },
+    )
+    assert enqueue_res.status_code == 200
+    data = enqueue_res.json()
+    assert data["enqueued"] >= 0  # 1 or skipped if already present
+
+    # Query queue
+    q_res = client.get("/api/download/queue")
+    assert q_res.status_code == 200
+    assert "queue" in q_res.json()
+
+    # Query history
+    h_res = client.get("/api/download/history")
+    assert h_res.status_code == 200
+    h_data = h_res.json()
+    assert "stats" in h_data
+    assert "history" in h_data

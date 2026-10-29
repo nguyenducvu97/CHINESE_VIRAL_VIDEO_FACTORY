@@ -1,266 +1,533 @@
-// CVVF Control Center Frontend Logic
+/**
+ * Chinese Viral Video Factory (CVVF) — Frontend Application
+ * MVP v1.0: Video Discovery, Selection, Download Queue & History
+ */
 
-let allVideos = [];
+document.addEventListener("DOMContentLoaded", () => {
+  // Global State
+  const state = {
+    activeTab: "tab-search",
+    searchResults: [],
+    selectedKeys: new Set(),
+    queueItems: [],
+    historyItems: [],
+    queuePollInterval: null,
+  };
 
-async function fetchVideos() {
-  const platform = document.getElementById("filter-platform").value;
-  const rights = document.getElementById("filter-rights").value;
-  const status = document.getElementById("filter-status").value;
+  // DOM Elements
+  const tabs = document.querySelectorAll(".nav-tab");
+  const tabContents = document.querySelectorAll(".tab-content");
 
-  const params = new URLSearchParams();
-  if (platform) params.append("platform", platform);
-  if (rights) params.append("rights_status", rights);
-  if (status) params.append("processing_status", status);
+  const platformSelect = document.getElementById("search-platform");
+  const keywordInput = document.getElementById("search-keyword");
+  const categorySelect = document.getElementById("search-category");
+  const orderSelect = document.getElementById("search-order");
+  const limitSelect = document.getElementById("search-limit");
+  const btnRunSearch = document.getElementById("btn-run-search");
 
-  try {
-    const res = await fetch(`/api/videos?${params.toString()}`);
-    const data = await res.json();
-    allVideos = data.videos || [];
-    renderVideos();
-  } catch (err) {
-    console.error("Failed to fetch videos:", err);
+  const selectionBar = document.getElementById("selection-bar");
+  const btnSelectAll = document.getElementById("btn-select-all");
+  const btnDeselectAll = document.getElementById("btn-deselect-all");
+  const selectionStatusText = document.getElementById("selection-status-text");
+  const btnDownloadSelected = document.getElementById("btn-download-selected");
+  const btnDownloadCount = document.getElementById("btn-download-count");
+
+  const searchLoading = document.getElementById("search-loading");
+  const searchEmpty = document.getElementById("search-empty");
+  const videoResultsGrid = document.getElementById("video-results-grid");
+
+  const queueTableBody = document.getElementById("queue-table-body");
+  const queueEmpty = document.getElementById("queue-empty");
+  const btnRefreshQueue = document.getElementById("btn-refresh-queue");
+  const badgeQueueCount = document.getElementById("badge-queue-count");
+
+  const historyTableBody = document.getElementById("history-table-body");
+  const historyEmpty = document.getElementById("history-empty");
+  const btnRefreshHistory = document.getElementById("btn-refresh-history");
+  const btnOpenFolder = document.getElementById("btn-open-folder");
+  const btnOpenFolderHistory = document.getElementById("btn-open-folder-history");
+  const badgeHistoryCount = document.getElementById("badge-history-count");
+  const historySummaryStats = document.getElementById("history-summary-stats");
+
+  const noticeBanner = document.getElementById("notice-banner");
+
+  // Helper: Show banner notice
+  function showNotice(message, type = "info", durationMs = 5000) {
+    noticeBanner.className = `notice-banner ${type}`;
+    noticeBanner.innerHTML = `<span>${message}</span><button onclick="this.parentElement.style.display='none'" style="background:none;border:none;color:inherit;font-weight:bold;cursor:pointer;">&times;</button>`;
+    noticeBanner.style.display = "flex";
+    if (durationMs > 0) {
+      setTimeout(() => {
+        noticeBanner.style.display = "none";
+      }, durationMs);
+    }
   }
-}
 
-async function fetchAuditLogs() {
-  try {
-    const res = await fetch("/api/audit-logs");
-    const logs = await res.json();
-    const tbody = document.getElementById("log-table-body");
-    tbody.innerHTML = "";
+  // Format numbers
+  function formatNumber(num) {
+    if (num === null || num === undefined) return "N/A";
+    if (num >= 1_000_000) return (num / 1_000_000).toFixed(1) + "M";
+    if (num >= 10_000) return (num / 10_000).toFixed(1) + "万";
+    if (num >= 1_000) return (num / 1_000).toFixed(1) + "K";
+    return num.toLocaleString();
+  }
 
-    if (!logs.length) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-dim);">Chưa có nhật ký hoạt động nào.</td></tr>`;
+  function formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return "0 B";
+    const k = 1024;
+    const sizes = ["B", "KB", "MB", "GB"];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
+  }
+
+  function formatDuration(sec) {
+    if (!sec) return "";
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m.toString().padStart(2, "0")}:${s.toString().padStart(2, "0")}`;
+  }
+
+  // Tab Switching
+  tabs.forEach((tab) => {
+    tab.addEventListener("click", () => {
+      tabs.forEach((t) => t.classList.remove("active"));
+      tabContents.forEach((c) => c.classList.remove("active"));
+
+      tab.classList.add("active");
+      const targetId = tab.dataset.tab;
+      document.getElementById(targetId).classList.add("active");
+      state.activeTab = targetId;
+
+      if (targetId === "tab-queue") {
+        fetchQueue();
+      } else if (targetId === "tab-history") {
+        fetchHistory();
+      }
+    });
+  });
+
+  // Open Downloads Folder
+  async function openDownloadsFolder() {
+    try {
+      const resp = await fetch("/api/open-downloads", { method: "POST" });
+      const data = await resp.json();
+      if (resp.ok) {
+        showNotice(`📂 Đã mở thư mục: ${data.folder}`, "success", 4000);
+      } else {
+        showNotice(`Không thể mở thư mục: ${data.detail}`, "error");
+      }
+    } catch (e) {
+      showNotice(`Lỗi kết nối máy chủ: ${e.message}`, "error");
+    }
+  }
+
+  btnOpenFolder.addEventListener("click", openDownloadsFolder);
+  if (btnOpenFolderHistory) {
+    btnOpenFolderHistory.addEventListener("click", openDownloadsFolder);
+  }
+
+  // =========================================================
+  // SEARCH EXECUTION & RENDERING
+  // =========================================================
+  async function runSearch() {
+    const platform = platformSelect.value;
+    const keyword = keywordInput.value.trim();
+    const category = categorySelect.value;
+    const order = orderSelect.value;
+    const limit = parseInt(limitSelect.value, 10);
+
+    searchLoading.style.display = "block";
+    searchEmpty.style.display = "none";
+    videoResultsGrid.innerHTML = "";
+    selectionBar.style.display = "none";
+    state.selectedKeys.clear();
+
+    try {
+      const resp = await fetch("/api/search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          platform: platform,
+          keyword: keyword,
+          category: category,
+          order: order,
+          page_size: limit,
+          dry_run: false,
+        }),
+      });
+
+      const data = await resp.json();
+      searchLoading.style.display = "none";
+
+      if (!data.platform_supported) {
+        showNotice(data.notice || "Nền tảng chưa được hỗ trợ API chính thức", "error", 8000);
+        searchEmpty.style.display = "block";
+        return;
+      }
+
+      state.searchResults = data.videos || [];
+
+      if (state.searchResults.length === 0) {
+        searchEmpty.style.display = "block";
+        if (data.duplicates_filtered > 0) {
+          showNotice(`Đã tìm thấy video nhưng ${data.duplicates_filtered} video đã được tải về trước đó và được tự động ẩn theo yêu cầu khử trùng lặp.`, "info", 6000);
+        }
+        return;
+      }
+
+      selectionBar.style.display = "flex";
+      renderVideoCards(state.searchResults);
+      updateSelectionSummary();
+
+      if (data.duplicates_filtered > 0) {
+        showNotice(`Đã tự động loại bỏ ${data.duplicates_filtered} video đã tải thành công khỏi danh sách hiển thị.`, "info", 5000);
+      }
+    } catch (e) {
+      searchLoading.style.display = "none";
+      showNotice(`Lỗi tìm kiếm: ${e.message}`, "error");
+    }
+  }
+
+  btnRunSearch.addEventListener("click", runSearch);
+  keywordInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") runSearch();
+  });
+
+  function renderVideoCards(videos) {
+    videoResultsGrid.innerHTML = "";
+
+    videos.forEach((v) => {
+      const isDownloaded = v.download_status === "DOWNLOADED";
+      const card = document.createElement("div");
+      card.className = `video-card ${isDownloaded ? "already-downloaded" : ""}`;
+      card.dataset.key = v.dedup_key;
+
+      const durationStr = formatDuration(v.duration_seconds);
+      const viewsStr = formatNumber(v.metrics?.views);
+      const likesStr = formatNumber(v.metrics?.likes);
+      const commentsStr = formatNumber(v.metrics?.comments);
+      const coverUrl = v.media_urls?.cover_url || "https://images.unsplash.com/photo-1536240478700-b869070f9279?w=600";
+      const authorAvatar = v.author?.avatar_url || "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100";
+
+      // Scored viral explanation
+      let scoringHtml = "";
+      if (v.scored && v.scored.scoring_explanation && v.scored.scoring_explanation.length > 0) {
+        scoringHtml = `<div class="viral-reason-box">🔥 ${v.scored.scoring_explanation[0]}</div>`;
+      }
+
+      let statusBadgeClass = "discovered";
+      let statusText = "Chưa tải";
+      if (v.download_status === "DOWNLOADED") {
+        statusBadgeClass = "downloaded";
+        statusText = "Đã tải về máy";
+      } else if (v.download_status === "DOWNLOADING") {
+        statusBadgeClass = "downloading";
+        statusText = "Đang tải...";
+      } else if (v.download_status === "QUEUED") {
+        statusBadgeClass = "downloading";
+        statusText = "Trong hàng đợi";
+      } else if (v.download_status === "FAILED") {
+        statusBadgeClass = "failed";
+        statusText = "Tải thất bại";
+      }
+
+      card.innerHTML = `
+        <div class="card-thumb-wrapper">
+          <img src="${coverUrl}" alt="${v.title}" class="card-thumb" loading="lazy" onerror="this.src='https://images.unsplash.com/photo-1536240478700-b869070f9279?w=600'">
+          ${isDownloaded ? "" : `<input type="checkbox" class="card-select-checkbox" data-key="${v.dedup_key}">`}
+          ${durationStr ? `<span class="card-duration-badge">${durationStr}</span>` : ""}
+          <span class="card-platform-badge">${v.source_platform}</span>
+        </div>
+
+        <div class="card-body">
+          <div class="card-title" title="${v.title}">${v.title}</div>
+
+          <div class="card-author-row">
+            <img src="${authorAvatar}" class="author-avatar" onerror="this.src='https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100'">
+            <span class="author-name">${v.author?.name || "Kênh chính chủ"}</span>
+          </div>
+
+          <div class="card-metrics-grid">
+            <span class="metric-pill">👁️ <strong>${viewsStr}</strong></span>
+            <span class="metric-pill">❤️ <strong>${likesStr}</strong></span>
+            <span class="metric-pill">💬 <strong>${commentsStr}</strong></span>
+          </div>
+
+          ${scoringHtml}
+
+          <div class="card-footer">
+            <span class="status-tag ${statusBadgeClass}">${statusText}</span>
+            <a href="${v.canonical_url}" target="_blank" rel="noopener" class="link-original">Xem video gốc ↗</a>
+          </div>
+        </div>
+      `;
+
+      // Checkbox listener
+      const checkbox = card.querySelector(".card-select-checkbox");
+      if (checkbox) {
+        checkbox.addEventListener("change", (e) => {
+          if (e.target.checked) {
+            state.selectedKeys.add(v.dedup_key);
+            card.classList.add("selected");
+          } else {
+            state.selectedKeys.delete(v.dedup_key);
+            card.classList.remove("selected");
+          }
+          updateSelectionSummary();
+        });
+      }
+
+      videoResultsGrid.appendChild(card);
+    });
+  }
+
+  // =========================================================
+  // MULTI-SELECT HANDLERS
+  // =========================================================
+  function updateSelectionSummary() {
+    const totalSelectable = state.searchResults.filter(
+      (v) => v.download_status !== "DOWNLOADED"
+    ).length;
+    const selectedCount = state.selectedKeys.size;
+
+    selectionStatusText.textContent = `Đã chọn: ${selectedCount} video | Sẵn sàng tải: ${totalSelectable} video`;
+    btnDownloadCount.textContent = selectedCount;
+    btnDownloadSelected.disabled = selectedCount === 0;
+  }
+
+  btnSelectAll.addEventListener("click", () => {
+    state.searchResults.forEach((v) => {
+      if (v.download_status !== "DOWNLOADED") {
+        state.selectedKeys.add(v.dedup_key);
+      }
+    });
+    document.querySelectorAll(".card-select-checkbox").forEach((cb) => {
+      cb.checked = true;
+      cb.closest(".video-card")?.classList.add("selected");
+    });
+    updateSelectionSummary();
+  });
+
+  btnDeselectAll.addEventListener("click", () => {
+    state.selectedKeys.clear();
+    document.querySelectorAll(".card-select-checkbox").forEach((cb) => {
+      cb.checked = false;
+      cb.closest(".video-card")?.classList.remove("selected");
+    });
+    updateSelectionSummary();
+  });
+
+  // =========================================================
+  // DOWNLOAD ENQUEUE & EXECUTION
+  // =========================================================
+  btnDownloadSelected.addEventListener("click", async () => {
+    if (state.selectedKeys.size === 0) return;
+
+    const selectedItems = state.searchResults.filter((v) =>
+      state.selectedKeys.has(v.dedup_key)
+    );
+
+    const enqueuePayload = {
+      items: selectedItems.map((v) => ({
+        dedup_key: v.dedup_key,
+        title: v.title,
+        platform: v.source_platform,
+        item_id: v.source_item_id,
+      })),
+    };
+
+    btnDownloadSelected.disabled = true;
+    btnDownloadSelected.textContent = "⏳ Đang đưa vào hàng đợi...";
+
+    try {
+      const resp = await fetch("/api/download/enqueue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(enqueuePayload),
+      });
+
+      const res = await resp.json();
+      if (resp.ok) {
+        showNotice(`✅ Đã đưa ${res.enqueued} video vào hàng đợi tải xuống!`, "success", 4000);
+
+        // Switch to Queue tab
+        document.querySelector('.nav-tab[data-tab="tab-queue"]').click();
+        startQueuePolling();
+      } else {
+        showNotice(`Lỗi đưa vào hàng đợi: ${res.detail}`, "error");
+      }
+    } catch (e) {
+      showNotice(`Lỗi mạng khi tải: ${e.message}`, "error");
+    } finally {
+      btnDownloadSelected.disabled = false;
+      btnDownloadSelected.innerHTML = `<span>⬇️</span> TẢI VIDEO ĐÃ CHỌN (<span id="btn-download-count">${state.selectedKeys.size}</span>)`;
+    }
+  });
+
+  // =========================================================
+  // QUEUE MONITORING
+  // =========================================================
+  async function fetchQueue() {
+    try {
+      const resp = await fetch("/api/download/queue");
+      const data = await resp.json();
+      state.queueItems = data.queue || [];
+      renderQueueTable(state.queueItems);
+      badgeQueueCount.textContent = state.queueItems.filter(
+        (t) => t.status === "DOWNLOADING" || t.status === "QUEUED"
+      ).length;
+    } catch (e) {
+      console.error("Queue fetch error:", e);
+    }
+  }
+
+  function renderQueueTable(tasks) {
+    if (tasks.length === 0) {
+      queueEmpty.style.display = "block";
+      queueTableBody.innerHTML = "";
       return;
     }
 
-    logs.forEach(log => {
-      const tr = document.createElement("tr");
-      const timeStr = new Date(log.timestamp).toLocaleTimeString();
-      const statusBadge = log.status === "COMPLETED" || log.status === "APPROVED"
-        ? `<span style="color: #34d399; font-weight: 600;">${log.status}</span>`
-        : log.status === "FAILED" || log.status === "REJECTED"
-        ? `<span style="color: #fb7185; font-weight: 600;">${log.status}</span>`
-        : `<span style="color: #38bdf8; font-weight: 600;">${log.status}</span>`;
+    queueEmpty.style.display = "none";
+    queueTableBody.innerHTML = "";
 
-      tr.innerHTML = `
-        <td style="color: var(--text-muted); font-family: monospace;">${timeStr}</td>
-        <td><strong>${log.action}</strong></td>
-        <td style="color: var(--accent-cyan); font-family: monospace;">${log.target}</td>
+    tasks.forEach((t, idx) => {
+      const row = document.createElement("tr");
+
+      let statusBadge = `<span class="status-tag downloading">Đang chờ</span>`;
+      if (t.status === "DOWNLOADING") {
+        statusBadge = `<span class="status-tag downloading">Đang tải (${t.progress_percent}%)</span>`;
+      } else if (t.status === "DOWNLOADED") {
+        statusBadge = `<span class="status-tag downloaded">Hoàn thành</span>`;
+      } else if (t.status === "FAILED") {
+        statusBadge = `<span class="status-tag failed" title="${t.error_message}">Thất bại</span>`;
+      }
+
+      const retryBtn =
+        t.status === "FAILED"
+          ? `<button class="btn-sm btn-outline btn-retry" data-key="${t.dedup_key}">🔄 Thử lại</button>`
+          : `<span style="color:var(--text-dim);font-size:11px;">--</span>`;
+
+      row.innerHTML = `
+        <td style="font-family:var(--font-mono);color:var(--text-dim);">${idx + 1}</td>
+        <td>
+          <div style="font-weight:600;color:#fff;">${t.title}</div>
+          <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">${t.dedup_key}</div>
+        </td>
+        <td><span style="font-family:var(--font-mono);font-size:12px;">${t.platform}:${t.item_id}</span></td>
+        <td>
+          <div class="progress-container">
+            <div class="progress-bar-bg">
+              <div class="progress-bar-fill" style="width: ${t.progress_percent}%;"></div>
+            </div>
+            <div class="progress-meta">
+              <span>${formatBytes(t.downloaded_bytes)} / ${t.total_bytes ? formatBytes(t.total_bytes) : "???"}</span>
+              <span>${t.progress_percent}%</span>
+            </div>
+          </div>
+        </td>
+        <td style="font-family:var(--font-mono);font-size:12px;color:#38bdf8;">${t.speed_kb_s} KB/s</td>
         <td>${statusBadge}</td>
-        <td style="color: var(--text-muted);">${log.details}</td>
+        <td>${retryBtn}</td>
       `;
-      tbody.appendChild(tr);
+
+      const btnRetry = row.querySelector(".btn-retry");
+      if (btnRetry) {
+        btnRetry.addEventListener("click", () => retryDownload(t.dedup_key));
+      }
+
+      queueTableBody.appendChild(row);
     });
-  } catch (err) {
-    console.error("Failed to fetch audit logs:", err);
-  }
-}
-
-function renderVideos() {
-  const query = (document.getElementById("search-query").value || "").toLowerCase();
-  const grid = document.getElementById("video-grid");
-  grid.innerHTML = "";
-
-  const filtered = allVideos.filter(v => {
-    const titleMatch = (v.title || "").toLowerCase().includes(query);
-    const authorMatch = (v.author && v.author.name || "").toLowerCase().includes(query);
-    return titleMatch || authorMatch;
-  });
-
-  if (!filtered.length) {
-    grid.innerHTML = `
-      <div style="grid-column: 1 / -1; text-align: center; padding: 40px; color: var(--text-dim);">
-        Không tìm thấy video nào phù hợp với bộ lọc hiện tại. Nhấn <strong>"Quét Video Nguồn"</strong> để thu thập dữ liệu mới.
-      </div>
-    `;
-    return;
   }
 
-  filtered.forEach(v => {
-    const card = document.createElement("article");
-    card.className = "video-card";
-    const scored = v.scored || {};
-    const viralScore = scored.measured_viral_score !== null ? scored.measured_viral_score : "N/A";
-    const category = scored.category || "other";
-    const views = v.metrics && v.metrics.views ? v.metrics.views.toLocaleString() : "0";
-    const likes = v.metrics && v.metrics.likes ? v.metrics.likes.toLocaleString() : "0";
-    const shares = v.metrics && v.metrics.shares ? v.metrics.shares.toLocaleString() : "0";
-    const comments = v.metrics && v.metrics.comments ? v.metrics.comments.toLocaleString() : "0";
-
-    const isApproved = v.rights_status === "APPROVED_BY_USER";
-    const isRendered = v.processing_status === "RENDERED";
-
-    card.innerHTML = `
-      <div>
-        <div class="card-header">
-          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <span class="badge-platform">${v.source_platform}</span>
-            <span class="badge-category">${category}</span>
-          </div>
-          <div class="viral-score-tag">
-            <span>🔥</span> ${viralScore}
-          </div>
-        </div>
-
-        <h3 class="video-title" title="${v.title}">${v.title}</h3>
-        <div class="video-author">👤 ${v.author ? v.author.name : 'Unknown Creator'}</div>
-
-        <div class="metrics-row">
-          <div>
-            <div class="metric-item-value">${views}</div>
-            <div class="metric-item-label">Views</div>
-          </div>
-          <div>
-            <div class="metric-item-value">${likes}</div>
-            <div class="metric-item-label">Likes</div>
-          </div>
-          <div>
-            <div class="metric-item-value">${shares}</div>
-            <div class="metric-item-label">Shares</div>
-          </div>
-          <div>
-            <div class="metric-item-value">${comments}</div>
-            <div class="metric-item-label">Comments</div>
-          </div>
-        </div>
-      </div>
-
-      <div>
-        <div style="font-size: 12px; margin-bottom: 12px; display: flex; justify-content: space-between;">
-          <span style="color: var(--text-dim);">Quyền: <strong>${v.rights_status}</strong></span>
-          <span style="color: var(--text-dim);">Trạng thái: <strong>${v.processing_status}</strong></span>
-        </div>
-
-        <div class="card-actions">
-          ${!isApproved ? `
-            <button class="btn-approve" onclick="approveRights('${v.dedup_key}')">Duyệt Quyền</button>
-            <button class="btn-reject" onclick="rejectVideo('${v.dedup_key}')">Từ Chối</button>
-          ` : `
-            <button class="btn-process" onclick="processPipeline('${v.dedup_key}')" ${isRendered ? 'style="background: #10b981;"' : ''}>
-              ${isRendered ? '✓ Đã Render' : '⚡ Xử Lý Toàn Bộ'}
-            </button>
-          `}
-          <button class="btn-outline" onclick="openDetailModal('${v.dedup_key}')">Chi tiết</button>
-        </div>
-      </div>
-    `;
-
-    grid.appendChild(card);
-  });
-}
-
-async function approveRights(dedupKey) {
-  try {
-    const res = await fetch(`/api/videos/${encodeURIComponent(dedupKey)}/approve`, { method: "POST" });
-    if (res.ok) {
-      await fetchVideos();
-      await fetchAuditLogs();
+  async function retryDownload(dedupKey) {
+    try {
+      const resp = await fetch(`/api/download/retry/${encodeURIComponent(dedupKey)}`, {
+        method: "POST",
+      });
+      const data = await resp.json();
+      if (resp.ok) {
+        showNotice(`🔄 Đã kích hoạt thử lại cho video: ${dedupKey}`, "info");
+        fetchQueue();
+      } else {
+        showNotice(`Lỗi thử lại: ${data.detail}`, "error");
+      }
+    } catch (e) {
+      showNotice(`Lỗi mạng: ${e.message}`, "error");
     }
-  } catch (err) {
-    alert("Lỗi khi duyệt bản quyền: " + err);
   }
-}
 
-async function rejectVideo(dedupKey) {
-  try {
-    const res = await fetch(`/api/videos/${encodeURIComponent(dedupKey)}/reject`, { method: "POST" });
-    if (res.ok) {
-      await fetchVideos();
-      await fetchAuditLogs();
+  btnRefreshQueue.addEventListener("click", fetchQueue);
+
+  function startQueuePolling() {
+    if (state.queuePollInterval) clearInterval(state.queuePollInterval);
+    fetchQueue();
+    state.queuePollInterval = setInterval(fetchQueue, 2000);
+  }
+
+  // =========================================================
+  // DOWNLOAD HISTORY & DISK SYNC
+  // =========================================================
+  async function fetchHistory() {
+    try {
+      const resp = await fetch("/api/download/history");
+      const data = await resp.json();
+      state.historyItems = data.history || [];
+      renderHistoryTable(state.historyItems);
+      badgeHistoryCount.textContent = data.stats?.downloaded || 0;
+      historySummaryStats.textContent = `Đã tải: ${data.stats?.downloaded || 0} video | Thất bại: ${data.stats?.failed || 0} | File bị mất: ${data.stats?.file_missing || 0}`;
+    } catch (e) {
+      console.error("History fetch error:", e);
     }
-  } catch (err) {
-    alert("Lỗi khi từ chối video: " + err);
   }
-}
 
-async function processPipeline(dedupKey) {
-  try {
-    const btn = event.target;
-    btn.textContent = "⏳ Đang xử lý...";
-    btn.disabled = true;
-
-    const res = await fetch(`/api/videos/${encodeURIComponent(dedupKey)}/process-all`, { method: "POST" });
-    const data = await res.json();
-    if (res.ok) {
-      alert(`Đã hoàn tất quy trình xử lý và render cho ${dedupKey}!\nTệp xuất: ${data.rendered_video}`);
-      await fetchVideos();
-      await fetchAuditLogs();
-    } else {
-      alert("Lỗi: " + data.detail);
+  function renderHistoryTable(items) {
+    if (items.length === 0) {
+      historyEmpty.style.display = "block";
+      historyTableBody.innerHTML = "";
+      return;
     }
-  } catch (err) {
-    alert("Lỗi quy trình: " + err);
-  }
-}
 
-function openDetailModal(dedupKey) {
-  const video = allVideos.find(v => v.dedup_key === dedupKey);
-  if (!video) return;
+    historyEmpty.style.display = "none";
+    historyTableBody.innerHTML = "";
 
-  const modal = document.getElementById("detail-modal");
-  const modalBody = document.getElementById("modal-body");
-  const scored = video.scored || {};
+    items.forEach((item) => {
+      const row = document.createElement("tr");
+      const thumbUrl = item.thumbnail_url || "https://images.unsplash.com/photo-1536240478700-b869070f9279?w=200";
+      const sizeStr = formatBytes(item.file_size);
+      const durationStr = formatDuration(item.duration_seconds);
+      const timeStr = item.download_completed_time
+        ? new Date(item.download_completed_time).toLocaleString("vi-VN")
+        : "--";
 
-  modalBody.innerHTML = `
-    <div style="margin-bottom: 16px;">
-      <h4 style="font-size: 16px; margin-bottom: 6px;">${video.title}</h4>
-      <div style="font-size: 13px; color: var(--text-muted);">URL gốc: <a href="${video.canonical_url}" target="_blank" style="color: var(--accent-cyan);">${video.canonical_url}</a></div>
-    </div>
+      const diskStatus = item.file_exists_on_disk
+        ? `<span class="status-tag downloaded">🟢 File tồn tại</span>`
+        : `<span class="status-tag failed">🔴 File bị mất/đã xóa</span>`;
 
-    <div style="background: rgba(0,0,0,0.3); padding: 16px; border-radius: 8px; margin-bottom: 20px;">
-      <div style="font-weight: 700; margin-bottom: 10px; color: var(--accent-primary);">GIẢI THÍCH CHẤM ĐIỂM VIRAL:</div>
-      <ul style="padding-left: 20px; font-size: 13px; color: var(--text-main); line-height: 1.8;">
-        ${(scored.scoring_explanation || []).map(exp => `<li>${exp}</li>`).join("")}
-      </ul>
-    </div>
+      row.innerHTML = `
+        <td><img src="${thumbUrl}" class="table-thumb" loading="lazy" onerror="this.src='https://images.unsplash.com/photo-1536240478700-b869070f9279?w=200'"></td>
+        <td>
+          <div style="font-weight:600;color:#fff;">${item.original_title}</div>
+          <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">${item.downloaded_file_path || "Chưa có đường dẫn"}</div>
+        </td>
+        <td style="font-family:var(--font-mono);font-size:12px;">${durationStr || "--"}</td>
+        <td style="font-family:var(--font-mono);font-size:12px;color:#38bdf8;">${sizeStr}</td>
+        <td style="font-size:12px;color:var(--text-muted);">${timeStr}</td>
+        <td>${diskStatus}</td>
+        <td>
+          <a href="${item.canonical_url}" target="_blank" rel="noopener" class="btn-sm btn-outline" style="text-decoration:none;">Xem gốc ↗</a>
+        </td>
+      `;
 
-    <div style="font-size: 13px; color: var(--text-dim); margin-bottom: 10px;">
-      <div>Trường nguồn không cung cấp: <strong>${(video.missing_fields || []).join(", ") || "Không có"}</strong></div>
-      <div>Thời điểm phát hiện: <strong>${video.discovery_timestamp}</strong></div>
-    </div>
-  `;
-
-  modal.style.display = "flex";
-}
-
-document.getElementById("btn-modal-close").addEventListener("click", () => {
-  document.getElementById("detail-modal").style.display = "none";
-});
-
-document.getElementById("btn-trigger-discovery").addEventListener("click", async () => {
-  const btn = document.getElementById("btn-trigger-discovery");
-  btn.textContent = "⏳ Đang quét...";
-  btn.disabled = true;
-
-  try {
-    const res = await fetch("/api/discovery/trigger", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ platform: "bilibili", page: 1, page_size: 5, dry_run: false }),
+      historyTableBody.appendChild(row);
     });
-    const result = await res.json();
-    alert(`Quét hoàn tất!\nThu thập: ${result.total_fetched} video\nBản ghi mới: ${result.new_unique_added}\nTrùng lặp đã lọc: ${result.duplicates_filtered}`);
-    await fetchVideos();
-    await fetchAuditLogs();
-  } catch (err) {
-    alert("Quét thất bại: " + err);
-  } finally {
-    btn.innerHTML = `<span>🔍</span> Quét Video Nguồn`;
-    btn.disabled = false;
   }
-});
 
-document.getElementById("filter-platform").addEventListener("change", fetchVideos);
-document.getElementById("filter-rights").addEventListener("change", fetchVideos);
-document.getElementById("filter-status").addEventListener("change", fetchVideos);
-document.getElementById("search-query").addEventListener("input", renderVideos);
-document.getElementById("btn-refresh").addEventListener("click", () => {
-  fetchVideos();
-  fetchAuditLogs();
-});
+  btnRefreshHistory.addEventListener("click", fetchHistory);
 
-// Initial load
-fetchVideos();
-fetchAuditLogs();
-setInterval(fetchAuditLogs, 15000); // Polling audit log every 15s
+  // Initial loads
+  fetchQueue();
+  fetchHistory();
+  // Auto-run initial search so user sees live trending short dramas right away!
+  runSearch();
+});

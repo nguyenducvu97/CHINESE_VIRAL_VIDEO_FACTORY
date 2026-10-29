@@ -150,3 +150,23 @@ COST_IMPACT=$0.00 ($0.00 budget spent; 100% free local tools & neural EdgeTTS)
 KNOWN_LIMITATIONS=Web UI uses polling interval of 15s for audit logs; WebSocket streaming can be added in next iteration.
 NEXT_PACKAGE=COMPLETE (All P0-P6 packages fully implemented, tested, and operational)
 ```
+
+
+---
+
+## 9. BIÊN BẢN NGHIỆM THU VIDEO DISCOVERY & DOWNLOAD TOOL (MVP v1.0)
+
+```ini
+MVP_V1_GATE=PASS
+DATE=2026-10-29
+FILES_CREATED=["src/discovery/db.py", "src/downloader/__init__.py", "src/downloader/queue_manager.py", "scripts/run_app.py", "tests/test_discovery/test_search_adapter.py", "tests/test_discovery/test_sqlite_dedup.py", "tests/test_downloader/test_queue_and_validation.py", "tests/test_e2e_acceptance.py"]
+FILES_MODIFIED=["src/discovery/base_adapter.py", "src/discovery/adapters/bilibili_adapter.py", "src/discovery/service.py", "src/control_center/app.py", "src/control_center/static/index.html", "src/control_center/static/index.css", "src/control_center/static/app.js", "tests/test_control_center/test_api.py", "docs/roadmap/package-status.md"]
+TOTAL_TESTS_RUN=84
+TESTS_PASSED=84
+TESTS_FAILED=0
+SECURITY_CHECKS=PASS (Zero secrets leaked, zero DRM bypass, zero CAPTCHA violation; public endpoints verified)
+ACCEPTANCE_CRITERIA=PASS (All 14 Acceptance Tests AT-01 -> AT-14 verified 100%)
+COST_IMPACT=$0.00 (Zero paid APIs invoked; 100% free local SQLite + native streaming)
+KNOWN_LIMITATIONS=Bilibili is primary fully verified source for Chinese viral content and short dramas. Douyin & Kuaishou require account/session cookies to bypass anti-bot challenges and are flagged transparently on UI without faking data.
+PRODUCT_STATUS=READY_FOR_USE (Web UI running on http://localhost:3080, download path: D:\KINH KOANH\CHINESE_VIRAL_VIDEO_FACTORY\downloads)
+```

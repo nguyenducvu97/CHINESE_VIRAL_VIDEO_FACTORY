@@ -1,9 +1,15 @@
-"""Control Center & Operations FastAPI Backend Application for CVVF."""
+"""Control Center & Operations FastAPI Backend Application for CVVF.
+
+MVP v1.0: Video Discovery, Selection, Download Queue, File Verification & Deduplication.
+"""
 
 from datetime import datetime, timezone
 import json
 import logging
+import os
 from pathlib import Path
+import subprocess
+import sys
 from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,8 +19,10 @@ from pydantic import BaseModel
 
 from src.core.models import ProcessingStatus, RightsStatus, StandardVideoItem
 from src.discovery.adapters.bilibili_adapter import BilibiliDiscoveryAdapter
+from src.discovery.db import DownloadStatus, VideoCatalogDB
 from src.discovery.dedup import DeduplicationStore
 from src.discovery.service import DiscoveryService
+from src.downloader.queue_manager import DEFAULT_DOWNLOAD_DIR, DownloadQueueManager
 from src.dubbing.adapters.mock_tts import MockTTSAdapter
 from src.dubbing.service import DubbingService
 from src.rendering.ffmpeg_worker import FFmpegRenderWorker
@@ -27,9 +35,9 @@ from src.subtitle.service import SubtitleService
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
-    title="Chinese Viral Video Factory — Control Center",
+    title="Chinese Viral Video Factory — Discovery & Download MVP",
     version="1.0.0",
-    description="Operational dashboard and orchestrator for CVVF pipeline",
+    description="Operational dashboard and downloader for CVVF",
 )
 
 app.add_middleware(
@@ -43,11 +51,12 @@ app.add_middleware(
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 DATA_DIR = Path(__file__).resolve().parent.parent.parent / "data"
 DISCOVERED_PATH = DATA_DIR / "discovered_videos.json"
+CATALOG_DB_PATH = DATA_DIR / "cvvf_catalog.db"
 
 # In-memory operational audit logs and budget state
 AUDIT_LOGS: List[Dict[str, Any]] = []
 BUDGET_STATE = {
-    "daily_limit_usd": 0.00,  # Strict $0.00 default (local execution only)
+    "daily_limit_usd": 0.00,
     "spent_today_usd": 0.00,
     "circuit_breaker_active": False,
     "paid_apis_enabled": False,
@@ -67,10 +76,20 @@ def log_operation(action: str, target: str, status: str, details: Optional[str] 
         AUDIT_LOGS.pop()
 
 
+# Persistent Catalog & Downloader Singletons
+catalog_db = VideoCatalogDB(db_path=CATALOG_DB_PATH)
+download_queue_mgr = DownloadQueueManager(
+    catalog_db=catalog_db,
+    default_output_dir=DEFAULT_DOWNLOAD_DIR,
+    max_concurrent=2,
+)
+
 # Pipeline Singletons
 dedup_store = DeduplicationStore(storage_path=DISCOVERED_PATH)
-discovery_service = DiscoveryService(storage_path=DISCOVERED_PATH)
-discovery_service.register_adapter(BilibiliDiscoveryAdapter())
+discovery_service = DiscoveryService(storage_path=DISCOVERED_PATH, db_path=CATALOG_DB_PATH)
+bilibili_adapter = BilibiliDiscoveryAdapter()
+discovery_service.register_adapter(bilibili_adapter)
+
 viral_scorer = ViralScorer()
 subtitle_service = SubtitleService(
     asr_adapter=MockASRAdapter(),
@@ -96,7 +115,174 @@ class DiscoveryTriggerRequest(BaseModel):
     dry_run: bool = False
 
 
-# API Endpoints
+class SearchRequest(BaseModel):
+    platform: str = "bilibili"
+    keyword: str = "短剧"
+    category: Optional[str] = None
+    order: str = "click"
+    page: int = 1
+    page_size: int = 12
+    dry_run: bool = False
+
+
+class EnqueueItem(BaseModel):
+    dedup_key: str
+    title: str
+    platform: str
+    item_id: str
+
+
+class EnqueueRequest(BaseModel):
+    items: List[EnqueueItem]
+
+
+# -------------------------------------------------------------
+# MVP CORE ENDPOINTS (Search, Queue, History, Open Folder)
+# -------------------------------------------------------------
+
+@app.post("/api/search")
+def search_videos_endpoint(req: SearchRequest):
+    """Search videos from real source (Bilibili) or dry run, excluding already DOWNLOADED videos."""
+    log_operation("SEARCH_RUN", req.keyword, "STARTED", f"platform={req.platform}, cat={req.category}")
+
+    # Validate platform support
+    if req.platform.lower() not in ("bilibili", "all"):
+        return {
+            "total": 0,
+            "videos": [],
+            "platform_supported": False,
+            "notice": f"Nền tảng '{req.platform}' hiện yêu cầu tài khoản/cookie chống bot và chưa có API công khai. MVP v1.0 ưu tiên Bilibili hoạt động thật 100%.",
+        }
+
+    try:
+        res = discovery_service.search_videos(
+            keyword=req.keyword,
+            category=req.category,
+            order=req.order,
+            platform_name=req.platform if req.platform != "all" else "bilibili",
+            page=req.page,
+            page_size=req.page_size,
+            dry_run=req.dry_run,
+        )
+
+        output_items = []
+        for it in res.items:
+            # Score viral potential
+            scored = viral_scorer.score_video(it)
+            d = it.model_dump()
+            d["scored"] = scored.model_dump()
+            # Check DB status
+            db_rec = catalog_db.get_by_dedup_key(it.dedup_key)
+            d["download_status"] = db_rec["download_status"] if db_rec else DownloadStatus.DISCOVERED
+            output_items.append(d)
+
+        log_operation("SEARCH_RUN", req.keyword, "COMPLETED", f"Found {len(output_items)} items")
+        return {
+            "total": len(output_items),
+            "videos": output_items,
+            "platform_supported": True,
+            "duplicates_filtered": res.duplicates_filtered,
+            "errors": res.errors,
+        }
+    except Exception as e:
+        log_operation("SEARCH_RUN", req.keyword, "FAILED", str(e))
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/download/enqueue")
+def enqueue_downloads_endpoint(req: EnqueueRequest):
+    """Enqueue selected videos for bounded-concurrency download."""
+    enqueued_count = 0
+    skipped_count = 0
+    tasks_info = []
+
+    for item in req.items:
+        # Check if already downloaded with verified file on disk
+        rec = catalog_db.get_by_dedup_key(item.dedup_key)
+        if rec and rec["download_status"] == DownloadStatus.DOWNLOADED:
+            fpath = rec.get("downloaded_file_path")
+            if fpath and os.path.exists(fpath) and os.path.getsize(fpath) > 0:
+                skipped_count += 1
+                continue
+
+        # Build stream resolver for this video
+        def _make_resolver(platform: str, item_id: str):
+            return lambda: discovery_service.get_stream_url(platform, item_id, dry_run=False)
+
+        resolver = _make_resolver(item.platform, item.item_id)
+
+        task = download_queue_mgr.enqueue(
+            dedup_key=item.dedup_key,
+            title=item.title,
+            platform=item.platform,
+            item_id=item.item_id,
+            stream_resolver=resolver,
+        )
+        enqueued_count += 1
+        tasks_info.append(task.to_dict())
+
+    log_operation(
+        "DOWNLOAD_ENQUEUE",
+        f"{enqueued_count} items",
+        "SUCCESS",
+        f"Enqueued: {enqueued_count}, Skipped (already downloaded): {skipped_count}",
+    )
+
+    return {
+        "enqueued": enqueued_count,
+        "skipped": skipped_count,
+        "tasks": tasks_info,
+    }
+
+
+@app.get("/api/download/queue")
+def get_download_queue():
+    """Retrieve all current tasks in the download queue."""
+    return {"queue": download_queue_mgr.list_queue()}
+
+
+@app.post("/api/download/retry/{dedup_key:path}")
+def retry_failed_download(dedup_key: str):
+    """Retry a failed download task."""
+    success = download_queue_mgr.retry(dedup_key)
+    if not success:
+        raise HTTPException(status_code=400, detail="Cannot retry: task not found or not in FAILED state")
+    return {"status": "success", "message": f"Retried task {dedup_key}"}
+
+
+@app.get("/api/download/history")
+def get_download_history(status: Optional[str] = None):
+    """Retrieve full catalog and download history from SQLite."""
+    catalog_db.verify_and_sync_disk_files()
+    history = catalog_db.list_download_history(status=status)
+    stats = catalog_db.get_catalog_statistics()
+    return {
+        "stats": stats,
+        "history": history,
+    }
+
+
+@app.post("/api/open-downloads")
+def open_downloads_folder():
+    """Open the downloads directory in OS File Explorer."""
+    DEFAULT_DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    folder_str = str(DEFAULT_DOWNLOAD_DIR)
+    try:
+        if sys.platform == "win32":
+            os.startfile(folder_str)
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", folder_str])
+        else:
+            subprocess.Popen(["xdg-open", folder_str])
+        return {"status": "success", "folder": folder_str}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Failed to open directory: {e}")
+
+
+# -------------------------------------------------------------
+# LEGACY PIPELINE ENDPOINTS (Preserved for 100% Contract Protection)
+# -------------------------------------------------------------
+
 @app.get("/api/health")
 def get_health():
     """Health check and runtime status report."""
@@ -107,7 +293,7 @@ def get_health():
         "port": 3080,
         "isolated_namespace": "cvvf",
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "total_videos_tracked": dedup_store.count(),
+        "total_videos_tracked": catalog_db.get_catalog_statistics()["total_discovered"],
     }
 
 
@@ -139,7 +325,6 @@ def list_videos(
             continue
         if processing_status and it.processing_status.value != processing_status:
             continue
-        # Check if scored
         scored = viral_scorer.score_video(it)
         d = it.model_dump()
         d["scored"] = scored.model_dump()
@@ -192,21 +377,19 @@ def trigger_discovery(req: DiscoveryTriggerRequest):
 
 @app.post("/api/videos/{dedup_key:path}/approve")
 def approve_video_rights(dedup_key: str, req: Optional[ApprovalRequest] = None):
-    """Human-in-the-loop gate: explicitly approve rights and authorize processing."""
     item = dedup_store.get(dedup_key)
     if not item:
         raise HTTPException(status_code=404, detail="Video not found")
 
     item.rights_status = RightsStatus.APPROVED_BY_USER
     item.processing_status = ProcessingStatus.APPROVED_FOR_PUBLISH
-    dedup_store.add(item)  # Re-persist
+    dedup_store.add(item)
     log_operation("RIGHTS_APPROVAL", dedup_key, "APPROVED", req.notes if req else "User manual approval")
     return {"status": "success", "message": "Video rights successfully approved"}
 
 
 @app.post("/api/videos/{dedup_key:path}/reject")
 def reject_video(dedup_key: str, req: Optional[ApprovalRequest] = None):
-    """Human-in-the-loop gate: reject video from publishing."""
     item = dedup_store.get(dedup_key)
     if not item:
         raise HTTPException(status_code=404, detail="Video not found")
@@ -220,7 +403,6 @@ def reject_video(dedup_key: str, req: Optional[ApprovalRequest] = None):
 
 @app.post("/api/videos/{dedup_key:path}/process-all")
 def process_full_pipeline(dedup_key: str):
-    """Execute end-to-end processing (ASR, Vietsub, Dubbing, Render)."""
     item = dedup_store.get(dedup_key)
     if not item:
         raise HTTPException(status_code=404, detail="Video not found")
@@ -233,7 +415,6 @@ def process_full_pipeline(dedup_key: str):
 
     log_operation("PIPELINE_RUN", dedup_key, "STARTED")
 
-    # Step 1: Ensure audio fixture
     audio_path = Path("fixtures/audio/sample_chinese_audio.wav")
     if not audio_path.exists():
         audio_path.parent.mkdir(parents=True, exist_ok=True)
@@ -241,21 +422,18 @@ def process_full_pipeline(dedup_key: str):
             b"RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00\x80>\x00\x00\x00}\x00\x00\x02\x00\x10\x00data\x00\x00\x00\x00"
         )
 
-    # Step 2: Subtitle
     sub_doc, sub_report, srt_content = subtitle_service.process_audio(
         audio_path=audio_path,
         item_id=item.id,
         dedup_key=item.dedup_key,
     )
 
-    # Step 3: Dubbing
     dub_res = dubbing_service.dub_video(
         subtitle_doc=sub_doc,
         original_audio_path=audio_path,
         output_dir=DATA_DIR / "output" / "dubbing",
     )
 
-    # Step 4: Video sample
     sample_video = Path("fixtures/sample_videos/demo_video.mp4")
     if not sample_video.exists():
         from scripts.run_render import ensure_sample_video
@@ -264,7 +442,6 @@ def process_full_pipeline(dedup_key: str):
     srt_file = DATA_DIR / "output" / f"sub_{item.id}.srt"
     srt_file.write_text(srt_content, encoding="utf-8")
 
-    # Step 5: Render Vietsub & Dubbed
     render_out = DATA_DIR / "output" / "rendered"
     render_res = render_worker.render_dubbed_vietsub(
         source_video_path=sample_video,
@@ -277,7 +454,6 @@ def process_full_pipeline(dedup_key: str):
 
     item.processing_status = ProcessingStatus.RENDERED
     dedup_store.add(item)
-
     log_operation("PIPELINE_RUN", dedup_key, "COMPLETED", f"Rendered: {render_res.output_video_path}")
 
     return {
@@ -291,7 +467,7 @@ def process_full_pipeline(dedup_key: str):
     }
 
 
-# Mount Static Dashboard UI
+# Mount Static Frontend UI
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -300,4 +476,4 @@ if STATIC_DIR.exists():
         index_file = STATIC_DIR / "index.html"
         if index_file.exists():
             return FileResponse(index_file)
-        return {"message": "CVVF Control Center API is running. UI not found."}
+        return {"message": "CVVF Discovery & Download API is running. UI not found."}
