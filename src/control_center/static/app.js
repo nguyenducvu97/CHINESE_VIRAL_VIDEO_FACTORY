@@ -36,7 +36,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const btnDownloadSelected = document.getElementById("btn-download-selected");
   const btnDownloadCount = document.getElementById("btn-download-count");
   const selectSearchVoice = document.getElementById("select-search-voice");
+  const selectSearchEngine = document.getElementById("select-search-engine");
   const cbSearchHardsub = document.getElementById("cb-search-hardsub");
+  const cbSearchBoxMask = document.getElementById("cb-search-box-mask");
   const btnSearchBatchDubbing = document.getElementById("btn-search-batch-dubbing");
   const btnSearchDubbingCount = document.getElementById("btn-search-dubbing-count");
 
@@ -64,7 +66,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const thHistorySelectAll = document.getElementById("th-history-select-all");
   const historySelectionText = document.getElementById("history-selection-text");
   const selectVoice = document.getElementById("select-voice");
+  const selectEngine = document.getElementById("select-engine");
   const cbHardsub = document.getElementById("cb-hardsub");
+  const cbBoxMask = document.getElementById("cb-box-mask");
   const btnBatchDubbing = document.getElementById("btn-batch-dubbing");
   const btnDubbingCount = document.getElementById("btn-dubbing-count");
 
@@ -305,7 +309,9 @@ document.addEventListener("DOMContentLoaded", () => {
         </div>
 
         <div class="card-body">
-          <div class="card-title" title="${v.title}">${v.title}</div>
+          <div class="card-title" title="${v.title}">
+            ${v.translated_title ? `<span style="color:#38bdf8;font-weight:700;">🇻🇳 ${v.translated_title}</span><div style="font-size:11px;color:var(--text-dim);margin-top:2px;font-weight:normal;">🇨🇳 ${v.title}</div>` : v.title}
+          </div>
 
           <div class="card-author-row">
             <img src="${authorAvatar}" class="author-avatar" onerror="this.src='https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100'">
@@ -438,7 +444,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!itemsToDub || itemsToDub.length === 0) return;
 
     const voiceId = selectSearchVoice ? selectSearchVoice.value : "vi-VN-HoaiMyNeural";
+    const engineId = selectSearchEngine ? selectSearchEngine.value : "drama_ai";
     const hardsub = cbSearchHardsub ? cbSearchHardsub.checked : true;
+    const subBgBox = cbSearchBoxMask ? cbSearchBoxMask.checked : true;
 
     if (btnSearchBatchDubbing) {
       btnSearchBatchDubbing.disabled = true;
@@ -454,7 +462,9 @@ document.addEventListener("DOMContentLoaded", () => {
       })),
       auto_dub: true,
       voice_id: voiceId,
+      translation_engine: engineId,
       hardsub: hardsub,
+      sub_bg_box: subBgBox,
     };
 
     try {
@@ -541,7 +551,8 @@ document.addEventListener("DOMContentLoaded", () => {
       row.innerHTML = `
         <td style="font-family:var(--font-mono);color:var(--text-dim);">${idx + 1}</td>
         <td>
-          <div style="font-weight:600;color:#fff;">${t.title}</div>
+          <div style="font-weight:600;color:#fff;">${t.translated_title ? `<span style="color:#38bdf8;font-weight:700;">🇻🇳 ${t.translated_title}</span>` : t.title}</div>
+          ${t.translated_title ? `<div style="font-size:11px;color:var(--text-dim);">🇨🇳 ${t.title}</div>` : ''}
           <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">${t.dedup_key}</div>
         </td>
         <td><span style="font-family:var(--font-mono);font-size:12px;">${t.platform}:${t.item_id}</span></td>
@@ -662,8 +673,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (item.process_status === "COMPLETED" && item.dubbed_video_path) {
         const videoBasename = item.dubbed_video_path.split(/[\\/]/).pop();
         const srtBasename = item.vietsub_srt_path ? item.vietsub_srt_path.split(/[\\/]/).pop() : null;
+        const displayTitle = item.translated_title || item.original_title;
         actionBtns = `
-          <button class="btn-sm btn-purple btn-preview" data-title="${encodeURIComponent(item.original_title)}" data-video="${videoBasename}" data-srt="${srtBasename || ''}">🎬 Xem video</button>
+          <button class="btn-sm btn-purple btn-preview" data-title="${encodeURIComponent(displayTitle)}" data-video="${videoBasename}" data-srt="${srtBasename || ''}">🎬 Xem video</button>
           ${srtBasename ? `<a href="/api/dubbing/file/${encodeURIComponent(srtBasename)}" download class="btn-sm btn-outline" style="text-decoration:none;">📄 SRT</a>` : ""}
         `;
       } else if (item.file_exists_on_disk && item.process_status !== "PROCESSING" && item.process_status !== "QUEUED") {
@@ -682,8 +694,11 @@ document.addEventListener("DOMContentLoaded", () => {
         </td>
         <td><img src="${thumbUrl}" class="table-thumb" loading="lazy" onerror="this.src='https://images.unsplash.com/photo-1536240478700-b869070f9279?w=200'"></td>
         <td>
-          <div style="font-weight:600;color:#fff;">${item.original_title}</div>
-          <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">${item.downloaded_file_path || "Chưa có đường dẫn"}</div>
+          <div style="font-weight:600;font-size:14px;line-height:1.4;">
+            ${item.translated_title ? `<span style="color:#38bdf8;font-weight:700;">🇻🇳 ${item.translated_title}</span>` : `<span style="color:#fff;">${item.original_title}</span>`}
+          </div>
+          ${item.translated_title ? `<div style="font-size:11px;color:var(--text-dim);margin-top:2px;">🇨🇳 ${item.original_title}</div>` : ''}
+          <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);margin-top:2px;">${item.downloaded_file_path || "Chưa có đường dẫn"}</div>
         </td>
         <td style="font-family:var(--font-mono);font-size:12px;">${durationStr || "--"}</td>
         <td style="font-family:var(--font-mono);font-size:12px;color:#38bdf8;">${sizeStr}</td>
@@ -759,12 +774,33 @@ document.addEventListener("DOMContentLoaded", () => {
 
   btnRefreshHistory.addEventListener("click", fetchHistory);
 
+  const btnTranslateTitles = document.getElementById("btn-translate-titles");
+  if (btnTranslateTitles) {
+    btnTranslateTitles.addEventListener("click", async () => {
+      btnTranslateTitles.disabled = true;
+      btnTranslateTitles.textContent = "⏳ Đang dịch toàn bộ tiêu đề...";
+      try {
+        const resp = await fetch("/api/catalog/translate-titles?force=true", { method: "POST" });
+        const data = await resp.json();
+        showNotice(`🇻🇳 ${data.message}`, "success", 4000);
+        fetchHistory();
+      } catch (e) {
+        showNotice(`Lỗi dịch tiêu đề: ${e.message}`, "error");
+      } finally {
+        btnTranslateTitles.disabled = false;
+        btnTranslateTitles.innerHTML = "🇻🇳 Dịch tiêu đề tiếng Việt";
+      }
+    });
+  }
+
   // Trigger batch dubbing
   async function triggerDubbingBatch(dedupKeys) {
     if (!dedupKeys || dedupKeys.length === 0) return;
 
-    const voiceId = selectVoice.value;
-    const hardsub = cbHardsub.checked;
+    const voiceId = selectVoice ? selectVoice.value : "vi-VN-HoaiMyNeural";
+    const engineId = selectEngine ? selectEngine.value : "drama_ai";
+    const hardsub = cbHardsub ? cbHardsub.checked : true;
+    const subBgBox = cbBoxMask ? cbBoxMask.checked : true;
 
     btnBatchDubbing.disabled = true;
     btnBatchDubbing.textContent = "⏳ Đang khởi chạy Vietsub & Lồng tiếng...";
@@ -776,7 +812,9 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({
           dedup_keys: dedupKeys,
           voice_id: voiceId,
+          translation_engine: engineId,
           hardsub: hardsub,
+          sub_bg_box: subBgBox,
           ducking_volume: 0.20,
         }),
       });
@@ -840,6 +878,14 @@ document.addEventListener("DOMContentLoaded", () => {
       const voiceLabel = t.voice_id.includes("Nam") ? "Nam Minh (Nam)" : "Hoài My (Nữ)";
       const stepName = getStepDisplayName(t.step);
 
+      const engineBadge = (t.translation_engine === "pyvideotrans")
+        ? `<span class="status-tag" style="background:#0f172a;color:#38bdf8;border:1px solid #0284c7;">🚀 PyVideoTrans</span>`
+        : (t.translation_engine === "microsoft")
+          ? `<span class="status-tag" style="background:#042f2e;color:#2dd4bf;border:1px solid #0f766e;">🌐 MS Edge</span>`
+          : (t.translation_engine === "google")
+            ? `<span class="status-tag" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;">📄 Google</span>`
+            : `<span class="status-tag" style="background:#311042;color:#f472b6;border:1px solid #db2777;">🎬 AI Phim</span>`;
+
       let statusBadge = `<span class="status-tag processing">Đang chờ</span>`;
       if (t.status === "PROCESSING") {
         statusBadge = `<span class="status-tag processing">⏳ Đang xử lý</span>`;
@@ -872,10 +918,12 @@ document.addEventListener("DOMContentLoaded", () => {
       row.innerHTML = `
         <td style="font-family:var(--font-mono);color:var(--text-dim);">${idx + 1}</td>
         <td>
-          <div style="font-weight:600;color:#fff;">${t.title}</div>
+          <div style="font-weight:600;color:#fff;">${t.translated_title ? `<span style="color:#38bdf8;font-weight:700;">🇻🇳 ${t.translated_title}</span>` : t.title}</div>
+          ${t.translated_title ? `<div style="font-size:11px;color:var(--text-dim);">🇨🇳 ${t.title}</div>` : ''}
           <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">${t.dedup_key}</div>
         </td>
         <td><span class="status-tag" style="background:#1e1b4b;color:#c084fc;border:1px solid #4338ca;">${voiceLabel}</span></td>
+        <td>${engineBadge}</td>
         <td>
           <div class="progress-container">
             <div class="progress-bar-bg">
@@ -909,8 +957,10 @@ document.addEventListener("DOMContentLoaded", () => {
       if (btnRetryDub) {
         btnRetryDub.addEventListener("click", async () => {
           const key = btnRetryDub.dataset.key;
+          const engine = selectEngine ? selectEngine.value : "drama_ai";
+          const subBgBox = cbBoxMask ? cbBoxMask.checked : true;
           try {
-            const resp = await fetch(`/api/dubbing/retry/${encodeURIComponent(key)}`, { method: "POST" });
+            const resp = await fetch(`/api/dubbing/retry/${encodeURIComponent(key)}?translation_engine=${encodeURIComponent(engine)}&sub_bg_box=${subBgBox}`, { method: "POST" });
             if (resp.ok) {
               showNotice("🔄 Đang thử lại Vietsub + Lồng tiếng...", "info");
               fetchDubbingQueue();

@@ -39,7 +39,7 @@ class EdgeTTSAdapter(BaseTTSAdapter):
             "-acodec", "pcm_s16le",
             str(output_path),
         ]
-        subprocess.run(cmd, capture_output=True, text=True)
+        subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         return output_path
 
     def synthesize(
@@ -81,7 +81,7 @@ class EdgeTTSAdapter(BaseTTSAdapter):
             "-ac", "1",
             str(output_path),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
         # Cleanup temp MP3
         if temp_mp3.exists():

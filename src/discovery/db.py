@@ -111,6 +111,7 @@ class VideoCatalogDB:
                     ("process_progress", "INTEGER DEFAULT 0"),
                     ("process_error", "TEXT"),
                     ("process_completed_time", "TEXT"),
+                    ("translated_title", "TEXT"),
                 ]
                 for col_name, col_type in new_columns:
                     try:
@@ -151,6 +152,7 @@ class VideoCatalogDB:
                         """
                         UPDATE videos SET
                             original_title = ?,
+                            translated_title = COALESCE(?, translated_title),
                             author_name = ?,
                             thumbnail_url = COALESCE(?, thumbnail_url),
                             views = COALESCE(?, views),
@@ -158,7 +160,7 @@ class VideoCatalogDB:
                             comments = COALESCE(?, comments)
                         WHERE dedup_key = ?
                         """,
-                        (item.title, author_name, thumb_url, views, likes, comments, item.dedup_key),
+                        (item.title, item.translated_title, author_name, thumb_url, views, likes, comments, item.dedup_key),
                     )
                     conn.commit()
                     return False
@@ -168,10 +170,10 @@ class VideoCatalogDB:
                     """
                     INSERT INTO videos (
                         id, source_platform, source_item_id, dedup_key,
-                        canonical_url, original_title, author_name, thumbnail_url,
+                        canonical_url, original_title, translated_title, author_name, thumbnail_url,
                         duration_seconds, views, likes, comments, published_at,
                         first_discovered_time, download_status, raw_metadata
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         item.id or str(uuid.uuid4()),
@@ -180,6 +182,7 @@ class VideoCatalogDB:
                         item.dedup_key,
                         item.canonical_url,
                         item.title,
+                        item.translated_title,
                         author_name,
                         thumb_url,
                         item.duration_seconds,
@@ -191,6 +194,17 @@ class VideoCatalogDB:
                         initial_status,
                         raw_meta,
                     ),
+                )
+                conn.commit()
+                return True
+
+    def update_translated_title(self, dedup_key: str, translated_title: str) -> bool:
+        """Update Vietnamese translated title for a video."""
+        with self._lock:
+            with self._get_connection() as conn:
+                conn.execute(
+                    "UPDATE videos SET translated_title = ? WHERE dedup_key = ?",
+                    (translated_title, dedup_key),
                 )
                 conn.commit()
                 return True

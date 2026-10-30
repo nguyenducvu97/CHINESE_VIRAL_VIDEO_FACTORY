@@ -144,7 +144,7 @@ class AudioMixer:
         ]
 
         logger.info(f"Assembling speech track with {len(segments)} segments...")
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             raise CVVFError(f"Speech track assembly failed: {res.stderr}")
 
@@ -189,7 +189,7 @@ class AudioMixer:
                 str(output_mixed_path),
             ]
 
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             raise CVVFError(f"Mixing audio failed: {res.stderr}")
 

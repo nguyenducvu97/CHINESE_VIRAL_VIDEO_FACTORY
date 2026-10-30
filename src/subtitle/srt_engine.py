@@ -44,9 +44,40 @@ class SRTEngine:
 
     @staticmethod
     def export_srt(segments: List[SubtitleSegment], bilingual: bool = False) -> str:
-        """Export subtitle segments to standard UTF-8 SRT string."""
+        """Export subtitle segments to standard UTF-8 SRT string, preventing any timestamp collisions."""
+        if not segments:
+            return ""
+
+        # Strictly sort and prevent overlapping timestamps that cause libass collision stacking
+        sorted_segs = sorted(segments, key=lambda s: s.start_ms)
+        sanitized: List[SubtitleSegment] = []
+
+        for seg in sorted_segs:
+            text_vi = seg.text_vi.strip() if seg.text_vi else ""
+            if not text_vi:
+                continue
+
+            start_ms = max(0, seg.start_ms)
+            end_ms = max(start_ms + 200, seg.end_ms)
+
+            if sanitized:
+                prev = sanitized[-1]
+                if start_ms < prev.end_ms:
+                    # Clip previous subtitle end time
+                    prev.end_ms = max(prev.start_ms + 100, start_ms - 20)
+
+            sanitized.append(
+                SubtitleSegment(
+                    index=len(sanitized) + 1,
+                    start_ms=start_ms,
+                    end_ms=end_ms,
+                    text_zh=seg.text_zh,
+                    text_vi=text_vi,
+                )
+            )
+
         blocks = []
-        for seg in segments:
+        for seg in sanitized:
             start_str = ms_to_srt_time(seg.start_ms)
             end_str = ms_to_srt_time(seg.end_ms)
             if bilingual and seg.text_zh:

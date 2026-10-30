@@ -12,6 +12,20 @@ from src.rendering.qc_validator import VideoQCValidator
 
 logger = logging.getLogger(__name__)
 
+# Opaque background box style specifically engineered to completely mask Chinese hardsubs
+BOX_MASK_STYLE = (
+    "Fontname=Arial,Fontsize=18,Bold=1,"
+    "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H00000000,"
+    "BorderStyle=3,Outline=6,Shadow=0,MarginV=12,Alignment=2"
+)
+
+# Standard outline subtitle style without background mask box
+STANDARD_OUTLINE_STYLE = (
+    "Fontname=Arial,Fontsize=18,Bold=1,"
+    "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
+    "BorderStyle=1,Outline=2,Shadow=1,MarginV=20,Alignment=2"
+)
+
 
 def escape_ffmpeg_filter_path(file_path: Path) -> str:
     """Escape Windows file paths for FFmpeg subtitle filter (colons and backslashes)."""
@@ -66,6 +80,7 @@ class FFmpegRenderWorker:
         item_id: str,
         dedup_key: str,
         hardsub: bool = False,
+        sub_bg_box: bool = True,
     ) -> RenderTaskResult:
         """Render Vietsub MP4 variant.
         
@@ -74,6 +89,7 @@ class FFmpegRenderWorker:
             srt_path: Subtitle SRT file.
             output_dir: Target directory.
             hardsub: When True, burns subtitles into video frames. When False, soft-muxes into MP4 stream.
+            sub_bg_box: When True, renders solid black mask box behind text to cover original Chinese subtitles.
         """
         if not source_video_path.exists():
             raise FileNotFoundError(f"Source video not found: {source_video_path}")
@@ -86,10 +102,12 @@ class FFmpegRenderWorker:
         if hardsub:
             # Burn-in subtitles while maintaining exact resolution and aspect ratio
             escaped_srt = escape_ffmpeg_filter_path(srt_path)
+            style = BOX_MASK_STYLE if sub_bg_box else STANDARD_OUTLINE_STYLE
+            vf_filter = f"subtitles='{escaped_srt}':force_style='{style}'"
             cmd = [
                 self.ffmpeg_bin, "-y",
                 "-i", str(source_video_path),
-                "-vf", f"subtitles='{escaped_srt}'",
+                "-vf", vf_filter,
                 "-c:v", "libx264", "-crf", "18", "-preset", "fast",
                 "-c:a", "copy",
                 str(out_video),
@@ -108,7 +126,7 @@ class FFmpegRenderWorker:
             ]
 
         logger.info(f"Rendering Vietsub video (hardsub={hardsub})...")
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             raise CVVFError(f"Rendering Vietsub failed: {res.stderr}")
 
@@ -132,6 +150,7 @@ class FFmpegRenderWorker:
         dedup_key: str,
         srt_path: Optional[Path] = None,
         hardsub: bool = False,
+        sub_bg_box: bool = True,
     ) -> RenderTaskResult:
         """Render Dubbed + Vietsub variant with original video stream and mixed Vietnamese audio."""
         if not source_video_path.exists():
@@ -148,11 +167,13 @@ class FFmpegRenderWorker:
         if srt_path and srt_path.exists():
             if hardsub:
                 escaped_srt = escape_ffmpeg_filter_path(srt_path)
+                style = BOX_MASK_STYLE if sub_bg_box else STANDARD_OUTLINE_STYLE
+                vf_filter = f"subtitles='{escaped_srt}':force_style='{style}'"
                 cmd = [
                     self.ffmpeg_bin, "-y",
                     "-i", str(source_video_path),
                     "-i", str(dubbed_audio_path),
-                    "-vf", f"subtitles='{escaped_srt}'",
+                    "-vf", vf_filter,
                     "-c:v", "libx264", "-crf", "18", "-preset", "fast",
                     "-c:a", "aac", "-b:a", "192k",
                     "-map", "0:v:0", "-map", "1:a:0",
@@ -179,7 +200,7 @@ class FFmpegRenderWorker:
             ] + maps + [str(out_video)]
 
         logger.info(f"Rendering Dubbed Vietsub video...")
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             raise CVVFError(f"Rendering Dubbed Vietsub failed: {res.stderr}")
 

@@ -25,10 +25,11 @@ from src.discovery.service import DiscoveryService
 from src.downloader.queue_manager import DEFAULT_DOWNLOAD_DIR, DownloadQueueManager
 from src.dubbing.adapters.edge_tts_adapter import EdgeTTSAdapter
 from src.dubbing.adapters.mock_tts import MockTTSAdapter
-from src.dubbing.batch_processor import BatchDubbingManager, SUPPORTED_VOICES
+from src.dubbing.batch_processor import BatchDubbingManager, SUPPORTED_VOICES, SUPPORTED_TRANSLATION_ENGINES
 from src.dubbing.service import DubbingService
 from src.rendering.ffmpeg_worker import FFmpegRenderWorker
 from src.scoring.viral_scorer import ViralScorer
+from src.subtitle.adapters.drama_translator import DramaTranslationAdapter
 from src.subtitle.adapters.google_translate_adapter import GoogleTranslateAdapter
 from src.subtitle.adapters.glossary_translator import GlossaryTranslationAdapter
 from src.subtitle.adapters.whisper_asr import WhisperASRAdapter
@@ -90,7 +91,7 @@ download_queue_mgr = DownloadQueueManager(
 batch_dubbing_mgr = BatchDubbingManager(
     catalog_db=catalog_db,
     asr_adapter=WhisperASRAdapter(model_name="base"),
-    translation_adapter=GoogleTranslateAdapter(),
+    translation_adapter=DramaTranslationAdapter(),
     tts_adapter=EdgeTTSAdapter(),
     output_dir=DEFAULT_DOWNLOAD_DIR / "dubbed",
     max_workers=1,
@@ -148,13 +149,17 @@ class EnqueueRequest(BaseModel):
     items: List[EnqueueItem]
     auto_dub: bool = False
     voice_id: str = "vi-VN-HoaiMyNeural"
+    translation_engine: str = "drama_ai"
     hardsub: bool = True
+    sub_bg_box: bool = True
 
 
 class DubbingEnqueueRequest(BaseModel):
     dedup_keys: List[str]
     voice_id: str = "vi-VN-HoaiMyNeural"
+    translation_engine: str = "drama_ai"
     hardsub: bool = True
+    sub_bg_box: bool = True
     ducking_volume: float = 0.20
 
 
@@ -187,12 +192,20 @@ def search_videos_endpoint(req: SearchRequest):
             dry_run=req.dry_run,
         )
 
+        # Batch translate titles into natural Vietnamese
+        translator = DramaTranslationAdapter()
+        raw_titles = [it.title for it in res.items]
+        vi_titles = translator.translate_titles_batch(raw_titles) if raw_titles else []
+
         output_items = []
-        for it in res.items:
+        for it, vi_title in zip(res.items, vi_titles or [""] * len(res.items)):
+            if vi_title:
+                it.translated_title = vi_title
             # Score viral potential
             scored = viral_scorer.score_video(it)
             d = it.model_dump()
             d["scored"] = scored.model_dump()
+            d["translated_title"] = vi_title or it.translated_title
             # Check DB status
             db_rec = catalog_db.get_by_dedup_key(it.dedup_key)
             d["download_status"] = db_rec["download_status"] if db_rec else DownloadStatus.DISCOVERED
@@ -228,7 +241,9 @@ def enqueue_downloads_endpoint(req: EnqueueRequest):
                     batch_dubbing_mgr.enqueue_video(
                         dedup_key=item.dedup_key,
                         voice_id=req.voice_id,
+                        translation_engine=req.translation_engine,
                         hardsub=req.hardsub,
+                        sub_bg_box=req.sub_bg_box,
                     )
                 skipped_count += 1
                 continue
@@ -242,13 +257,15 @@ def enqueue_downloads_endpoint(req: EnqueueRequest):
         # Build post-download callback if auto-dubbing requested
         on_complete = None
         if req.auto_dub:
-            def _make_auto_dub_cb(dkey: str, vid: str, hsub: bool):
+            def _make_auto_dub_cb(dkey: str, vid: str, eng: str, hsub: bool, sbox: bool):
                 return lambda t: batch_dubbing_mgr.enqueue_video(
                     dedup_key=dkey,
                     voice_id=vid,
+                    translation_engine=eng,
                     hardsub=hsub,
+                    sub_bg_box=sbox,
                 )
-            on_complete = _make_auto_dub_cb(item.dedup_key, req.voice_id, req.hardsub)
+            on_complete = _make_auto_dub_cb(item.dedup_key, req.voice_id, req.translation_engine, req.hardsub, req.sub_bg_box)
 
         task = download_queue_mgr.enqueue(
             dedup_key=item.dedup_key,
@@ -293,13 +310,50 @@ def retry_failed_download(dedup_key: str):
 
 @app.get("/api/download/history")
 def get_download_history(status: Optional[str] = None):
-    """Retrieve full catalog and download history from SQLite."""
+    """Retrieve full catalog and download history from SQLite, auto-translating any untranslated titles."""
     catalog_db.verify_and_sync_disk_files()
     history = catalog_db.list_download_history(status=status)
+
+    # Auto-translate any missing titles in history
+    untranslated = [h for h in history if not h.get("translated_title") and h.get("original_title")]
+    if untranslated:
+        try:
+            translator = DramaTranslationAdapter()
+            zh_titles = [h["original_title"] for h in untranslated]
+            vi_titles = translator.translate_titles_batch(zh_titles)
+            for h, vi in zip(untranslated, vi_titles):
+                if vi:
+                    h["translated_title"] = vi
+                    catalog_db.update_translated_title(h["dedup_key"], vi)
+        except Exception as e:
+            logger.warning(f"Auto-translation of history titles failed: {e}")
+
     stats = catalog_db.get_catalog_statistics()
     return {
         "stats": stats,
         "history": history,
+    }
+
+
+@app.post("/api/catalog/translate-titles")
+def translate_catalog_titles_endpoint(force: bool = False):
+    """Translate or refresh all video titles in catalog to Vietnamese."""
+    history = catalog_db.list_download_history()
+    to_translate = [h for h in history if (force or not h.get("translated_title")) and h.get("original_title")]
+    if not to_translate:
+        return {"translated_count": 0, "message": "Tất cả tiêu đề đã có bản dịch tiếng Việt."}
+
+    translator = DramaTranslationAdapter()
+    zh_titles = [h["original_title"] for h in to_translate]
+    vi_titles = translator.translate_titles_batch(zh_titles)
+
+    for h, vi in zip(to_translate, vi_titles):
+        if vi:
+            catalog_db.update_translated_title(h["dedup_key"], vi)
+
+    return {
+        "translated_count": len(to_translate),
+        "message": f"Đã dịch thành công {len(to_translate)} tiêu đề video sang tiếng Việt.",
     }
 
 
@@ -330,6 +384,12 @@ def get_supported_voices():
     return {"voices": SUPPORTED_VOICES}
 
 
+@app.get("/api/dubbing/engines")
+def get_supported_engines():
+    """Return available high quality translation engines."""
+    return {"engines": SUPPORTED_TRANSLATION_ENGINES}
+
+
 @app.post("/api/dubbing/enqueue")
 def enqueue_dubbing_endpoint(req: DubbingEnqueueRequest):
     """Enqueue single or multiple downloaded videos for Vietsub + Dubbing."""
@@ -339,14 +399,16 @@ def enqueue_dubbing_endpoint(req: DubbingEnqueueRequest):
     enqueued_items = batch_dubbing_mgr.enqueue_batch(
         dedup_keys=req.dedup_keys,
         voice_id=req.voice_id,
+        translation_engine=req.translation_engine,
         hardsub=req.hardsub,
+        sub_bg_box=req.sub_bg_box,
         ducking_volume=req.ducking_volume,
     )
     log_operation(
         "DUBBING_ENQUEUE",
         f"{len(enqueued_items)} items",
         "SUCCESS",
-        f"Voice: {req.voice_id}, Hardsub: {req.hardsub}",
+        f"Voice: {req.voice_id}, Engine: {req.translation_engine}, Hardsub: {req.hardsub}, SubBox: {req.sub_bg_box}",
     )
     return {
         "status": "success",
@@ -362,9 +424,9 @@ def get_dubbing_queue():
 
 
 @app.post("/api/dubbing/retry/{dedup_key:path}")
-def retry_dubbing_endpoint(dedup_key: str):
+def retry_dubbing_endpoint(dedup_key: str, translation_engine: str = "drama_ai", sub_bg_box: bool = True):
     """Retry a failed dubbing task."""
-    item = batch_dubbing_mgr.enqueue_video(dedup_key)
+    item = batch_dubbing_mgr.enqueue_video(dedup_key, translation_engine=translation_engine, sub_bg_box=sub_bg_box)
     return {"status": "success", "item": item.model_dump()}
 
 

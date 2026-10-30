@@ -25,7 +25,9 @@ from src.dubbing.tempo_aligner import SpeechTempoAligner
 from src.rendering.ffmpeg_worker import FFmpegRenderWorker
 from src.subtitle.adapters.base_asr import BaseASRAdapter
 from src.subtitle.adapters.base_translator import BaseTranslationAdapter
+from src.subtitle.adapters.drama_translator import DramaTranslationAdapter
 from src.subtitle.adapters.google_translate_adapter import GoogleTranslateAdapter
+from src.subtitle.adapters.pyvideotrans_bridge import PyVideoTransBridge
 from src.subtitle.adapters.whisper_asr import WhisperASRAdapter
 from src.subtitle.demuxer import AudioDemuxer
 from src.subtitle.models import SubtitleDocument
@@ -48,15 +50,41 @@ SUPPORTED_VOICES = [
     },
 ]
 
+SUPPORTED_TRANSLATION_ENGINES = [
+    {
+        "id": "drama_ai",
+        "name": "🎬 AI Dịch Phim Kịch Tính (Khuyên dùng - Chuẩn rạp, mượt mà, cảm xúc)",
+        "description": "Dịch theo ngữ cảnh phim, xử lý thành ngữ/tiếng lóng (cân lạng, trả giá, lật kèo), câu cú tự nhiên như người Việt lồng tiếng rạp.",
+    },
+    {
+        "id": "pyvideotrans",
+        "name": "🚀 PyVideoTrans Bridge (Dùng trực tiếp tool china_video)",
+        "description": "Gọi trực tiếp cli.py của pyvideotrans tại D:\\KINH KOANH\\china_video\\pyvideotrans với cấu hình đã lưu.",
+    },
+    {
+        "id": "microsoft",
+        "name": "🌐 Microsoft Edge Translator (Miễn phí, tốc độ cao)",
+        "description": "Dịch trực tiếp qua endpoint Microsoft Edge không giới hạn, dịch sát nghĩa gốc.",
+    },
+    {
+        "id": "google",
+        "name": "📄 Google Translate (Dịch máy cơ bản)",
+        "description": "Dịch từng câu tiêu chuẩn qua Google Translate.",
+    },
+]
+
 
 class BatchProcessItem(BaseModel):
     """Model tracking single video processing state."""
     dedup_key: str
     item_id: str
     title: str
+    translated_title: Optional[str] = None
     source_video_path: str
     voice_id: str = "vi-VN-HoaiMyNeural"
+    translation_engine: str = "drama_ai"
     hardsub: bool = True
+    sub_bg_box: bool = True
     ducking_volume: float = 0.20
     status: str = ProcessStatus.QUEUED
     step: str = "idle"
@@ -82,7 +110,7 @@ class BatchDubbingManager:
     ):
         self.catalog_db = catalog_db or VideoCatalogDB()
         self.asr = asr_adapter or WhisperASRAdapter(model_name="base")
-        self.translator = translation_adapter or GoogleTranslateAdapter()
+        self.translator = translation_adapter or DramaTranslationAdapter()
         self.tts = tts_adapter or EdgeTTSAdapter()
         self.demuxer = AudioDemuxer()
         self.srt_engine = SRTEngine()
@@ -100,11 +128,25 @@ class BatchDubbingManager:
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="dubbing_worker")
         self._is_active = True
 
+    def _get_translator(self, engine_id: str) -> BaseTranslationAdapter:
+        """Resolve translation adapter based on chosen engine."""
+        if engine_id == "pyvideotrans" and PyVideoTransBridge.is_available():
+            return PyVideoTransBridge()
+        elif engine_id == "microsoft":
+            return DramaTranslationAdapter(use_post_processing=False)
+        elif engine_id == "google":
+            return GoogleTranslateAdapter()
+        elif engine_id == "drama_ai":
+            return DramaTranslationAdapter(use_post_processing=True)
+        return self.translator
+
     def enqueue_video(
         self,
         dedup_key: str,
         voice_id: str = "vi-VN-HoaiMyNeural",
+        translation_engine: str = "drama_ai",
         hardsub: bool = True,
+        sub_bg_box: bool = True,
         ducking_volume: float = 0.20,
     ) -> BatchProcessItem:
         """Enqueue a downloaded video for Vietsub + Dubbing processing."""
@@ -125,9 +167,12 @@ class BatchDubbingManager:
                 dedup_key=dedup_key,
                 item_id=record.get("source_item_id") or dedup_key,
                 title=record.get("original_title", "Untitled Video"),
+                translated_title=record.get("translated_title"),
                 source_video_path=video_path,
                 voice_id=voice_id,
+                translation_engine=translation_engine,
                 hardsub=hardsub,
+                sub_bg_box=sub_bg_box,
                 ducking_volume=ducking_volume,
                 status=ProcessStatus.QUEUED,
                 step="queued",
@@ -148,11 +193,27 @@ class BatchDubbingManager:
         self,
         dedup_keys: List[str],
         voice_id: str = "vi-VN-HoaiMyNeural",
+        translation_engine: str = "drama_ai",
         hardsub: bool = True,
+        sub_bg_box: bool = True,
         ducking_volume: float = 0.20,
     ) -> List[BatchProcessItem]:
         """Enqueue multiple videos for batch processing."""
         results = []
+        for key in dedup_keys:
+            try:
+                item = self.enqueue_video(
+                    dedup_key=key,
+                    voice_id=voice_id,
+                    translation_engine=translation_engine,
+                    hardsub=hardsub,
+                    sub_bg_box=sub_bg_box,
+                    ducking_volume=ducking_volume,
+                )
+                results.append(item)
+            except Exception as e:
+                logger.error(f"Failed to enqueue video {key}: {e}")
+        return results
         for key in dedup_keys:
             try:
                 item = self.enqueue_video(
@@ -221,9 +282,22 @@ class BatchDubbingManager:
                 self._update_step(item, ProcessStatus.COMPLETED, "done", 100)
                 return
 
-            # 3. TRANSLATING (Chinese -> Vietnamese)
+            # 3. TRANSLATING (Chinese -> Vietnamese with chosen engine)
             self._update_step(item, ProcessStatus.PROCESSING, "translating", 50)
-            subtitle_segments = self.translator.translate_segments(transcript_segments)
+            translator = self._get_translator(item.translation_engine)
+            logger.info(f"Using translation adapter: {translator.model_name} for {item.title}")
+
+            # Translate video title if not already translated
+            if not item.translated_title and hasattr(translator, "translate_text"):
+                try:
+                    vi_title = translator.translate_text(item.title)
+                    if vi_title:
+                        item.translated_title = vi_title
+                        self.catalog_db.update_translated_title(item.dedup_key, vi_title)
+                except Exception as te:
+                    logger.warning(f"Could not translate title for {item.title}: {te}")
+
+            subtitle_segments = translator.translate_segments(transcript_segments)
 
             # 4. EXPORT SRT SUBTITLES
             srt_content = self.srt_engine.export_srt(subtitle_segments)
@@ -237,7 +311,7 @@ class BatchDubbingManager:
                 dedup_key=item.dedup_key,
                 audio_hash=str(wav_path.stat().st_mtime),
                 asr_model=self.asr.model_name,
-                translation_model=self.translator.model_name,
+                translation_model=translator.model_name,
                 segments=subtitle_segments,
             )
 
@@ -280,6 +354,7 @@ class BatchDubbingManager:
                 dedup_key=item.dedup_key,
                 srt_path=srt_output_path,
                 hardsub=item.hardsub,
+                sub_bg_box=item.sub_bg_box,
             )
 
             item.dubbed_video_path = rendered.output_video_path

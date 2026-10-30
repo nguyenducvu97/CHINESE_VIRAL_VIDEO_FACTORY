@@ -141,9 +141,26 @@
           </div>
 
           <div class="dubbing-option-group">
+            <label for="select-search-engine">Bộ dịch:</label>
+            <select id="select-search-engine" class="form-input form-input-sm" style="max-width: 220px;">
+              <option value="drama_ai" selected>🎬 AI Phim Kịch Tính (Khuyên dùng)</option>
+              <option value="pyvideotrans">🚀 PyVideoTrans Bridge (china_video)</option>
+              <option value="microsoft">🌐 Microsoft Edge (Nhanh)</option>
+              <option value="google">📄 Google Translate (Cơ bản)</option>
+            </select>
+          </div>
+
+          <div class="dubbing-option-group">
             <label class="checkbox-label">
               <input type="checkbox" id="cb-search-hardsub" checked>
               <span>Đóng phụ đề (Hardsub)</span>
+            </label>
+          </div>
+
+          <div class="dubbing-option-group">
+            <label class="checkbox-label" title="Tạo hộp nền đen phía sau chữ Vietsub để che hoàn toàn chữ tiếng Trung gốc">
+              <input type="checkbox" id="cb-search-box-mask" checked>
+              <span>Hộp nền che chữ gốc</span>
             </label>
           </div>
         </div>
@@ -228,6 +245,7 @@
           </div>
           <div class="panel-actions">
             <span id="history-summary-stats" class="stats-badge">Tổng số: 0 video</span>
+            <button id="btn-translate-titles" class="btn-sm btn-purple" title="Tự động dịch toàn bộ tiêu đề video sang tiếng Việt">🇻🇳 Dịch tiêu đề tiếng Việt</button>
             <button id="btn-refresh-history" class="btn-sm btn-outline">🔄 Đồng bộ & Kiểm tra đĩa</button>
             <button id="btn-open-folder-history" class="btn-sm btn-secondary">📂 Mở thư mục tải</button>
           </div>
@@ -251,9 +269,26 @@
             </div>
 
             <div class="dubbing-option-group">
+              <label for="select-engine">Bộ dịch thuật:</label>
+              <select id="select-engine" class="form-input form-input-sm" style="max-width: 250px;">
+                <option value="drama_ai" selected>🎬 AI Phim Kịch Tính (Khuyên dùng - Chuẩn rạp)</option>
+                <option value="pyvideotrans">🚀 PyVideoTrans Bridge (Dùng tool china_video)</option>
+                <option value="microsoft">🌐 Microsoft Edge (Miễn phí, chuẩn xác)</option>
+                <option value="google">📄 Google Translate (Cơ bản)</option>
+              </select>
+            </div>
+
+            <div class="dubbing-option-group">
               <label class="checkbox-label">
                 <input type="checkbox" id="cb-hardsub" checked>
                 <span>Đóng cứng phụ đề (Hardsub)</span>
+              </label>
+            </div>
+
+            <div class="dubbing-option-group">
+              <label class="checkbox-label" title="Tạo hộp nền đen phía sau chữ Vietsub để che hoàn toàn chữ tiếng Trung gốc">
+                <input type="checkbox" id="cb-box-mask" checked>
+                <span>Hộp nền che chữ gốc</span>
               </label>
             </div>
           </div>
@@ -336,9 +371,10 @@
               <tr>
                 <th style="width: 40px;">#</th>
                 <th>Tiêu đề video</th>
-                <th style="width: 140px;">Giọng đọc</th>
-                <th style="width: 260px;">Tiến trình xử lý</th>
-                <th style="width: 140px;">Trạng thái</th>
+                <th style="width: 130px;">Giọng đọc</th>
+                <th style="width: 130px;">Bộ dịch</th>
+                <th style="width: 250px;">Tiến trình xử lý</th>
+                <th style="width: 130px;">Trạng thái</th>
                 <th style="width: 190px;">Kết quả & Thao tác</th>
               </tr>
             </thead>

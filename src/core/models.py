@@ -69,6 +69,7 @@ class StandardVideoItem(BaseModel):
     source_item_id: str = Field(..., description="ID gốc trên nền tảng")
     canonical_url: str = Field(..., description="URL gốc có thể truy cập")
     title: str = Field(..., description="Tiêu đề gốc tiếng Trung")
+    translated_title: Optional[str] = Field(None, description="Tiêu đề đã dịch sang tiếng Việt")
     description: Optional[str] = Field(None, description="Mô tả nội dung gốc")
     tags: List[str] = Field(default_factory=list, description="Danh sách nhãn / hashtag")
     category_hint: Optional[str] = Field(None, description="Gợi ý chuyên mục từ nền tảng gốc")

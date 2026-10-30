@@ -73,7 +73,7 @@ class VideoQCValidator:
             str(video_path),
         ]
 
-        res = subprocess.run(cmd, capture_output=True, text=True)
+        res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
             return VideoQCInspection(
                 is_valid=False,
@@ -116,7 +116,7 @@ class VideoQCValidator:
             "-f", "null",
             "-",
         ]
-        play_res = subprocess.run(play_cmd, capture_output=True, text=True)
+        play_res = subprocess.run(play_cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         is_playable = (play_res.returncode == 0)
         if not is_playable:
             issues.append(f"Kiểm tra giải mã video thất bại: {play_res.stderr}")
