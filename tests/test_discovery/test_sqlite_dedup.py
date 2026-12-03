@@ -160,3 +160,64 @@ def test_service_search_excludes_downloaded_items(tmp_path):
     assert first_item.dedup_key not in visible_keys, "Downloaded video must not appear in search results"
     adapter.close()
 
+
+def test_delete_video_with_and_without_disk_files(tmp_path):
+    """Verify delete_video removes catalog records and handles file deletion appropriately."""
+    db_file = tmp_path / "test_delete_catalog.db"
+    db = VideoCatalogDB(db_path=db_file)
+
+    # 1. Test delete with file removal
+    item1 = _create_sample_item("BV_DEL_1", "Video to delete with file")
+    db.upsert_discovered_item(item1)
+    file1 = tmp_path / "video1.mp4"
+    file1.write_bytes(b"content1")
+    srt1 = tmp_path / "video1_vietsub.srt"
+    srt1.write_text("1\n00:00:01,000 --> 00:00:02,000\nSub\n", encoding="utf-8")
+    db.record_download_success(item1.dedup_key, str(file1), 8)
+    db.update_file_paths(item1.dedup_key, vietsub_srt_path=str(srt1))
+
+    del_res = db.delete_video(item1.dedup_key, delete_files=True)
+    assert del_res["deleted"] is True
+    assert db.get_by_dedup_key(item1.dedup_key) is None
+    assert not file1.exists()
+    assert not srt1.exists()
+
+    # 2. Test delete without file removal (keep file on disk)
+    item2 = _create_sample_item("BV_DEL_2", "Video to delete without file")
+    db.upsert_discovered_item(item2)
+    file2 = tmp_path / "video2.mp4"
+    file2.write_bytes(b"content2")
+    db.record_download_success(item2.dedup_key, str(file2), 8)
+
+    del_res2 = db.delete_video(item2.dedup_key, delete_files=False)
+    assert del_res2["deleted"] is True
+    assert db.get_by_dedup_key(item2.dedup_key) is None
+    assert file2.exists()  # Kept on disk
+
+
+def test_delete_videos_batch_and_clear_history(tmp_path):
+    """Verify batch deletion and clear_all_history."""
+    db_file = tmp_path / "test_batch_delete.db"
+    db = VideoCatalogDB(db_path=db_file)
+
+    item1 = _create_sample_item("BV_BATCH_1", "Batch 1")
+    item2 = _create_sample_item("BV_BATCH_2", "Batch 2")
+    item3 = _create_sample_item("BV_BATCH_3", "Batch 3")
+
+    db.upsert_discovered_item(item1)
+    db.upsert_discovered_item(item2)
+    db.upsert_discovered_item(item3)
+
+    # Batch delete item1 and item2
+    batch_res = db.delete_videos_batch([item1.dedup_key, item2.dedup_key], delete_files=False)
+    assert batch_res["deleted_count"] == 2
+    assert db.get_by_dedup_key(item1.dedup_key) is None
+    assert db.get_by_dedup_key(item2.dedup_key) is None
+    assert db.get_by_dedup_key(item3.dedup_key) is not None
+
+    # Clear all history
+    clear_res = db.clear_all_history(delete_files=False)
+    assert clear_res["cleared_count"] == 1
+    assert db.get_by_dedup_key(item3.dedup_key) is None
+
+

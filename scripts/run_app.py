@@ -12,6 +12,11 @@ import uvicorn
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+# Ensure ffmpeg bin is in PATH if present
+ffmpeg_candidate = Path(r"D:\KINH KOANH\china_video\ffmpeg-9.0.2-essentials_build\bin")
+if ffmpeg_candidate.exists() and str(ffmpeg_candidate) not in os.environ.get("PATH", ""):
+    os.environ["PATH"] = str(ffmpeg_candidate) + os.pathsep + os.environ.get("PATH", "")
+
 from src.downloader.queue_manager import DEFAULT_DOWNLOAD_DIR
 
 
@@ -43,7 +48,7 @@ def main():
     # Launch browser automatically in a separate background thread
     threading.Thread(target=_open_browser_when_ready, daemon=True).start()
 
-    uvicorn.run("src.control_center.app:app", host="0.0.0.0", port=3080, log_level="info")
+    uvicorn.run("src.control_center.app:app", host="0.0.0.0", port=3080, log_level="info", reload=True)
 
 
 if __name__ == "__main__":

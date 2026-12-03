@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 
 from src.core.exceptions import CVVFError
 from src.discovery.db import ProcessStatus, VideoCatalogDB
+from src.downloader.queue_manager import sanitize_filename
 from src.dubbing.adapters.base_tts import BaseTTSAdapter
 from src.dubbing.adapters.edge_tts_adapter import EdgeTTSAdapter
 from src.dubbing.audio_mixer import AudioMixer
@@ -26,6 +27,7 @@ from src.rendering.ffmpeg_worker import FFmpegRenderWorker
 from src.subtitle.adapters.base_asr import BaseASRAdapter
 from src.subtitle.adapters.base_translator import BaseTranslationAdapter
 from src.subtitle.adapters.drama_translator import DramaTranslationAdapter
+from src.subtitle.adapters.gemini_translator import GeminiTranslationAdapter
 from src.subtitle.adapters.google_translate_adapter import GoogleTranslateAdapter
 from src.subtitle.adapters.pyvideotrans_bridge import PyVideoTransBridge
 from src.subtitle.adapters.whisper_asr import WhisperASRAdapter
@@ -51,6 +53,11 @@ SUPPORTED_VOICES = [
 ]
 
 SUPPORTED_TRANSLATION_ENGINES = [
+    {
+        "id": "gemini",
+        "name": "✨ Gemini AI (Ngữ cảnh toàn phim, văn nói bản địa)",
+        "description": "Dịch thông minh theo ngữ cảnh toàn video bằng Google Gemini API (cần nhập API Key), giữ nhất quán xưng hô và tối ưu văn nói cho lồng tiếng.",
+    },
     {
         "id": "drama_ai",
         "name": "🎬 AI Dịch Phim Kịch Tính (Khuyên dùng - Chuẩn rạp, mượt mà, cảm xúc)",
@@ -83,9 +90,10 @@ class BatchProcessItem(BaseModel):
     source_video_path: str
     voice_id: str = "vi-VN-HoaiMyNeural"
     translation_engine: str = "drama_ai"
+    dub_mode: str = "both"  # "both", "vietsub_only", "dub_only"
     hardsub: bool = True
     sub_bg_box: bool = True
-    ducking_volume: float = 0.20
+    ducking_volume: float = 0.15
     status: str = ProcessStatus.QUEUED
     step: str = "idle"
     progress: int = 0
@@ -110,6 +118,7 @@ class BatchDubbingManager:
     ):
         self.catalog_db = catalog_db or VideoCatalogDB()
         self.asr = asr_adapter or WhisperASRAdapter(model_name="base")
+        self.asr = asr_adapter or WhisperASRAdapter(model_name="auto")
         self.translator = translation_adapter or DramaTranslationAdapter()
         self.tts = tts_adapter or EdgeTTSAdapter()
         self.demuxer = AudioDemuxer()
@@ -130,7 +139,9 @@ class BatchDubbingManager:
 
     def _get_translator(self, engine_id: str) -> BaseTranslationAdapter:
         """Resolve translation adapter based on chosen engine."""
-        if engine_id == "pyvideotrans" and PyVideoTransBridge.is_available():
+        if engine_id == "gemini":
+            return GeminiTranslationAdapter()
+        elif engine_id == "pyvideotrans" and PyVideoTransBridge.is_available():
             return PyVideoTransBridge()
         elif engine_id == "microsoft":
             return DramaTranslationAdapter(use_post_processing=False)
@@ -145,9 +156,10 @@ class BatchDubbingManager:
         dedup_key: str,
         voice_id: str = "vi-VN-HoaiMyNeural",
         translation_engine: str = "drama_ai",
+        dub_mode: str = "both",
         hardsub: bool = True,
         sub_bg_box: bool = True,
-        ducking_volume: float = 0.20,
+        ducking_volume: float = 0.15,
     ) -> BatchProcessItem:
         """Enqueue a downloaded video for Vietsub + Dubbing processing."""
         record = self.catalog_db.get_by_dedup_key(dedup_key)
@@ -171,6 +183,7 @@ class BatchDubbingManager:
                 source_video_path=video_path,
                 voice_id=voice_id,
                 translation_engine=translation_engine,
+                dub_mode=dub_mode,
                 hardsub=hardsub,
                 sub_bg_box=sub_bg_box,
                 ducking_volume=ducking_volume,
@@ -194,9 +207,10 @@ class BatchDubbingManager:
         dedup_keys: List[str],
         voice_id: str = "vi-VN-HoaiMyNeural",
         translation_engine: str = "drama_ai",
+        dub_mode: str = "both",
         hardsub: bool = True,
         sub_bg_box: bool = True,
-        ducking_volume: float = 0.20,
+        ducking_volume: float = 0.15,
     ) -> List[BatchProcessItem]:
         """Enqueue multiple videos for batch processing."""
         results = []
@@ -206,6 +220,7 @@ class BatchDubbingManager:
                     dedup_key=key,
                     voice_id=voice_id,
                     translation_engine=translation_engine,
+                    dub_mode=dub_mode,
                     hardsub=hardsub,
                     sub_bg_box=sub_bg_box,
                     ducking_volume=ducking_volume,
@@ -213,18 +228,6 @@ class BatchDubbingManager:
                 results.append(item)
             except Exception as e:
                 logger.error(f"Failed to enqueue video {key}: {e}")
-        return results
-        for key in dedup_keys:
-            try:
-                item = self.enqueue_video(
-                    dedup_key=key,
-                    voice_id=voice_id,
-                    hardsub=hardsub,
-                    ducking_volume=ducking_volume,
-                )
-                results.append(item)
-            except Exception as e:
-                logger.error(f"Failed to enqueue {key}: {e}")
         return results
 
     def _update_step(
@@ -258,6 +261,7 @@ class BatchDubbingManager:
         source_path = Path(item.source_video_path)
         temp_work_dir = Path("data/cache/process") / item.item_id
         temp_work_dir.mkdir(parents=True, exist_ok=True)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
 
         try:
             # 1. DEMUXING (Extract Audio to 16kHz mono WAV)
@@ -273,8 +277,11 @@ class BatchDubbingManager:
             transcript_segments = self.asr.transcribe(wav_path)
             if not transcript_segments:
                 logger.warning(f"No speech detected in {item.title}. Handling music/silent video.")
-                # If no dialogue detected, we can still produce video or handle gracefully
-                empty_srt = self.output_dir / f"{source_path.stem}_vietsub.srt"
+                effective_title = item.translated_title or item.title
+                clean_title = sanitize_filename(effective_title)
+                output_stem = f"{clean_title}_{item.item_id}"
+                empty_srt = self.output_dir / f"{output_stem}_vietsub.srt"
+                empty_srt.parent.mkdir(parents=True, exist_ok=True)
                 empty_srt.write_text("1\n00:00:01,000 --> 00:00:04,000\n[Nhạc nền / Không có lời thoại]\n", encoding="utf-8")
                 item.srt_path = str(empty_srt)
                 item.dubbed_video_path = str(source_path)
@@ -288,6 +295,11 @@ class BatchDubbingManager:
             logger.info(f"Using translation adapter: {translator.model_name} for {item.title}")
 
             # Translate video title if not already translated
+            if not item.translated_title:
+                rec = self.catalog_db.get_by_dedup_key(item.dedup_key)
+                if rec and rec.get("translated_title"):
+                    item.translated_title = rec["translated_title"]
+
             if not item.translated_title and hasattr(translator, "translate_text"):
                 try:
                     vi_title = translator.translate_text(item.title)
@@ -299,9 +311,15 @@ class BatchDubbingManager:
 
             subtitle_segments = translator.translate_segments(transcript_segments)
 
+            # Determine clean Vietnamese output stem for rendered video & subtitles
+            effective_title = item.translated_title or item.title
+            clean_title = sanitize_filename(effective_title)
+            output_stem = f"{clean_title}_{item.item_id}"
+
             # 4. EXPORT SRT SUBTITLES
             srt_content = self.srt_engine.export_srt(subtitle_segments)
-            srt_output_path = self.output_dir / f"{source_path.stem}_vietsub.srt"
+            srt_output_path = self.output_dir / f"{output_stem}_vietsub.srt"
+            srt_output_path.parent.mkdir(parents=True, exist_ok=True)
             srt_output_path.write_text(srt_content, encoding="utf-8")
             item.srt_path = str(srt_output_path)
 
@@ -315,6 +333,29 @@ class BatchDubbingManager:
                 segments=subtitle_segments,
             )
 
+            # Mode 1: Chỉ Vietsub (Không lồng tiếng, giữ nguyên audio gốc)
+            if item.dub_mode == "vietsub_only":
+                self._update_step(item, ProcessStatus.PROCESSING, "rendering", 80)
+                rendered = self.render_worker.render_vietsub(
+                    source_video_path=source_path,
+                    srt_path=srt_output_path,
+                    output_dir=self.output_dir,
+                    item_id=output_stem,
+                    dedup_key=item.dedup_key,
+                    hardsub=item.hardsub,
+                    sub_bg_box=item.sub_bg_box,
+                )
+                item.dubbed_video_path = rendered.output_video_path
+                self.catalog_db.record_processing_completed(
+                    dedup_key=item.dedup_key,
+                    srt_path=str(srt_output_path),
+                    dubbed_video_path=rendered.output_video_path,
+                )
+                self._update_step(item, ProcessStatus.COMPLETED, "done", 100)
+                logger.info(f"Vietsub-only finished successfully for: {item.title}")
+                return
+
+            # Mode 2 (Chỉ thuyết minh) & Mode 3 (Vietsub + Thuyết minh):
             # 5. TTS SYNTHESIS & 6. AUDIO MIXING
             self._update_step(item, ProcessStatus.PROCESSING, "tts_synthesizing", 65)
             voice_gender = (
@@ -327,7 +368,7 @@ class BatchDubbingManager:
                 provider="edge-tts",
             )
 
-            # Create mixed dubbed audio
+            # Create mixed dubbed audio with background ducking (default 15%)
             from src.dubbing.service import DubbingService
             dubbing_svc = DubbingService(
                 tts_adapter=self.tts,
@@ -342,20 +383,35 @@ class BatchDubbingManager:
                 original_audio_path=wav_path,
                 output_dir=temp_work_dir,
                 voice_profile=voice_profile,
+                bgm_ducking_volume=item.ducking_volume,
             )
 
             # 7. VIDEO RENDERING (FFmpeg)
             self._update_step(item, ProcessStatus.PROCESSING, "rendering", 92)
-            rendered = self.render_worker.render_dubbed_vietsub(
-                source_video_path=source_path,
-                dubbed_audio_path=Path(dub_res.mixed_audio_path),
-                output_dir=self.output_dir,
-                item_id=source_path.stem,
-                dedup_key=item.dedup_key,
-                srt_path=srt_output_path,
-                hardsub=item.hardsub,
-                sub_bg_box=item.sub_bg_box,
-            )
+            if item.dub_mode == "dub_only":
+                # Dubbing only: clean video frame, no hardsub burned, audio replaced with ducked mix
+                rendered = self.render_worker.render_dubbed_vietsub(
+                    source_video_path=source_path,
+                    dubbed_audio_path=Path(dub_res.mixed_audio_path),
+                    output_dir=self.output_dir,
+                    item_id=output_stem,
+                    dedup_key=item.dedup_key,
+                    srt_path=None,
+                    hardsub=False,
+                    sub_bg_box=False,
+                )
+            else:
+                # Both: ducked voiceover + vietsub with background mask box
+                rendered = self.render_worker.render_dubbed_vietsub(
+                    source_video_path=source_path,
+                    dubbed_audio_path=Path(dub_res.mixed_audio_path),
+                    output_dir=self.output_dir,
+                    item_id=output_stem,
+                    dedup_key=item.dedup_key,
+                    srt_path=srt_output_path,
+                    hardsub=item.hardsub,
+                    sub_bg_box=item.sub_bg_box,
+                )
 
             item.dubbed_video_path = rendered.output_video_path
             self.catalog_db.record_processing_completed(
@@ -364,7 +420,7 @@ class BatchDubbingManager:
                 dubbed_video_path=rendered.output_video_path,
             )
             self._update_step(item, ProcessStatus.COMPLETED, "done", 100)
-            logger.info(f"Vietsub + Dubbing finished successfully for: {item.title}")
+            logger.info(f"Vietsub + Dubbing ({item.dub_mode}) finished successfully for: {item.title}")
 
         except Exception as e:
             logger.error(f"Error processing video {item.title}: {e}", exc_info=True)

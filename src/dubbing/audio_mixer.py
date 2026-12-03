@@ -156,9 +156,11 @@ class AudioMixer:
         original_audio_path: Optional[Path],
         output_mixed_path: Path,
         total_duration_ms: int,
-        bgm_ducking_volume: float = 0.20,
+        bgm_ducking_volume: float = 0.15,
     ) -> Tuple[Path, AudioQCReport]:
-        """Mix assembled speech track with original BGM using sidechain ducking."""
+        """Mix assembled speech track with original BGM using sidechain ducking.
+        Ensures original Chinese speech is substantially lower (15%) than the Vietnamese voiceover.
+        """
         output_mixed_path.parent.mkdir(parents=True, exist_ok=True)
         limitations: List[str] = []
 
@@ -167,13 +169,13 @@ class AudioMixer:
                 "Nguồn âm thanh gốc không có track BGM tách biệt; áp dụng thuật toán Ducking "
                 f"để hạ âm lượng gốc xuống {int(bgm_ducking_volume * 100)}% nhằm làm rõ lời lồng tiếng Việt."
             )
-            # Mix speech (100% volume) + ducked original BGM (20% volume)
+            # Mix speech (130% volume) + ducked original BGM (15% volume, clearly lower than voiceover)
             cmd = [
                 self.ffmpeg_bin, "-y",
                 "-i", str(speech_track_path),
                 "-i", str(original_audio_path),
                 "-filter_complex",
-                f"[0:a]volume=1.0[speech];[1:a]volume={bgm_ducking_volume}[bgm];[speech][bgm]amix=inputs=2:duration=first[out]",
+                f"[0:a]volume=1.3[speech];[1:a]volume={bgm_ducking_volume}[bgm];[speech][bgm]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[out]",
                 "-map", "[out]",
                 "-acodec", "pcm_s16le",
                 "-ar", "16000",

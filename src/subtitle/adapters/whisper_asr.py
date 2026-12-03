@@ -17,10 +17,7 @@ PYVIDEOTRANS_LARGE_TURBO_DIR = Path(
 )
 
 # Contextual acoustic prompt optimized for Chinese viral videos, short dramas, and comedy
-DRAMA_INITIAL_PROMPT = (
-    "以下是中文短剧、影视片段对话：胸口，胸膛，几斤几两，一斤三两，组长，惊动，"
-    "应征者，说话，反转，砍价，兄弟，老板，小伙，闭嘴，神反转，跑路。"
-)
+DRAMA_INITIAL_PROMPT = "以下是中文短剧、日常对话与剧情解说，请准确识别中文并保留完整对话标点符号。"
 
 
 class WhisperASRAdapter(BaseASRAdapter):
@@ -29,25 +26,29 @@ class WhisperASRAdapter(BaseASRAdapter):
     Features:
     - Auto-detection of local high-precision large-v3-turbo model (from pyvideotrans).
     - CPU/GPU int8 quantized inference (fast, low memory footprint).
-    - VAD (Voice Activity Detection) filter to eliminate silent pauses.
-    - Contextual drama initial_prompt for near-100% colloquial Chinese recognition.
+    - Anti-hallucination settings: condition_on_previous_text=False & repetition_penalty=1.15.
+    - VAD (Voice Activity Detection) filter with tuned silence duration.
+    - Non-speech noise token filtering (eliminates hallucinated [哭], (笑), etc.).
     - Automatic millisecond timestamping for subtitle synchronization.
     - Lazy model initialization.
     """
 
     def __init__(
         self,
-        model_name: str = "base",
+        model_name: str = "auto",
         device: str = "cpu",
         compute_type: str = "int8",
         download_root: Optional[Path] = None,
-        initial_prompt: Optional[str] = DRAMA_INITIAL_PROMPT,
+        initial_prompt: Optional[str] = None,
         beam_size: int = 5,
     ):
-        # Auto-upgrade to local large-v3-turbo if user asked for "base" or "large-v3-turbo" and it's present on disk
-        if (model_name in ("base", "large-v3-turbo", "auto")) and PYVIDEOTRANS_LARGE_TURBO_DIR.exists():
+        # Automatically prioritize local high-precision large-v3-turbo model if available
+        if PYVIDEOTRANS_LARGE_TURBO_DIR.exists() and model_name in ("auto", "base", "large-v3-turbo", "pyvideotrans"):
             resolved_model = str(PYVIDEOTRANS_LARGE_TURBO_DIR)
             display_name = "whisper-large-v3-turbo (pyvideotrans local)"
+        elif model_name == "auto":
+            resolved_model = "base"
+            display_name = "whisper-base"
         else:
             resolved_model = model_name
             display_name = f"whisper-{model_name}"
@@ -57,9 +58,20 @@ class WhisperASRAdapter(BaseASRAdapter):
         self.device = device
         self.compute_type = compute_type
         self.download_root = download_root or Path("data/cache/models")
-        self.initial_prompt = initial_prompt
+        self.initial_prompt = initial_prompt or DRAMA_INITIAL_PROMPT
         self.beam_size = beam_size
         self._model = None
+
+    @staticmethod
+    def _is_noise_token(text: str) -> bool:
+        """Filter out non-dialogue hallucinated annotations like [哭], (笑声), [音乐]."""
+        import re
+        clean = re.sub(r"[\[\(\（【].*?[\]\)\）】]", "", text).strip()
+        if not clean:
+            return True
+        if clean in ("哭", "笑", "掌声", "音乐", "哼", "叹气", "咳嗽", "喘气", "哈", "哈哈", "呜"):
+            return True
+        return False
 
     def _get_model(self):
         """Lazy load Whisper model."""
@@ -95,56 +107,59 @@ class WhisperASRAdapter(BaseASRAdapter):
                 str(audio_path),
                 language="zh",
                 vad_filter=True,
-                vad_parameters=dict(min_silence_duration_ms=300),
+                vad_parameters=dict(
+                    min_silence_duration_ms=250,
+                    min_speech_duration_ms=80,
+                    threshold=0.10,
+                    speech_pad_ms=250,
+                ),
+                condition_on_previous_text=False,
+                repetition_penalty=1.15,
+                no_speech_threshold=0.85,
+                compression_ratio_threshold=2.4,
                 initial_prompt=self.initial_prompt,
                 word_timestamps=True,
                 beam_size=self.beam_size,
             )
 
             raw_segments = list(segments)
-            has_word_timestamps = any(hasattr(s, "words") and bool(s.words) for s in raw_segments)
-
             chunks = []
-            if has_word_timestamps:
-                all_words = []
-                for seg in raw_segments:
+            import re
+
+            for seg in raw_segments:
+                text = seg.text.strip()
+                if not text or self._is_noise_token(text):
+                    continue
+
+                dur = seg.end - seg.start
+                # Natural short segments (<= 4.5s) are preserved as is
+                if dur <= 4.5:
+                    chunks.append({"start": seg.start, "end": seg.end, "text": text})
+                else:
+                    # For longer passages, segment along word timestamps & pauses
                     if hasattr(seg, "words") and seg.words:
-                        for w in seg.words:
-                            all_words.append({"word": w.word, "start": w.start, "end": w.end})
-                    else:
-                        all_words.append({"word": seg.text, "start": seg.start, "end": seg.end})
-
-                # Group into clean conversational subtitle chunks based on natural pauses & punctuation
-                curr = []
-                import re
-                for w in all_words:
-                    curr.append(w)
-                    dur = curr[-1]["end"] - curr[0]["start"]
-                    ends_with_punc = bool(re.search(r"[，。！？,\.!?]$", w["word"].strip()))
-                    if (ends_with_punc and dur >= 1.2) or dur >= 4.0:
-                        text_chunk = "".join([x["word"] for x in curr])
-                        cleaned = re.sub(r"^[，。！？,\.!\s]+|[，。！？,\.!\s]+$", "", text_chunk)
-                        if cleaned:
-                            chunks.append({
-                                "start": curr[0]["start"],
-                                "end": curr[-1]["end"],
-                                "text": cleaned,
-                            })
                         curr = []
-
-                if curr:
-                    text_chunk = "".join([x["word"] for x in curr])
-                    cleaned = re.sub(r"^[，。！？,\.!\s]+|[，。！？,\.!\s]+$", "", text_chunk)
-                    if cleaned:
-                        chunks.append({
-                            "start": curr[0]["start"],
-                            "end": curr[-1]["end"],
-                            "text": cleaned,
-                        })
-            else:
-                for seg in raw_segments:
-                    text = seg.text.strip()
-                    if text:
+                        for w in seg.words:
+                            w_str = w.word.strip()
+                            if not w_str:
+                                continue
+                            if curr:
+                                c_dur = curr[-1].end - curr[0].start
+                                pause = w.start - curr[-1].end
+                                has_punc = bool(re.search(r"[，。！？,\.!?]$", curr[-1].word.strip()))
+                                if pause >= 0.4 or (has_punc and c_dur >= 1.0) or c_dur >= 3.5:
+                                    t = "".join([x.word for x in curr]).strip()
+                                    cleaned = re.sub(r"^[，。！？,\.!\s]+|[，。！？,\.!\s]+$", "", t)
+                                    if cleaned and not self._is_noise_token(cleaned):
+                                        chunks.append({"start": curr[0].start, "end": curr[-1].end, "text": cleaned})
+                                    curr = []
+                            curr.append(w)
+                        if curr:
+                            t = "".join([x.word for x in curr]).strip()
+                            cleaned = re.sub(r"^[，。！？,\.!\s]+|[，。！？,\.!\s]+$", "", t)
+                            if cleaned and not self._is_noise_token(cleaned):
+                                chunks.append({"start": curr[0].start, "end": curr[-1].end, "text": cleaned})
+                    else:
                         chunks.append({"start": seg.start, "end": seg.end, "text": text})
 
             # Sort chunks by start time and sanitize overlaps to ensure zero collisions
@@ -160,6 +175,14 @@ class WhisperASRAdapter(BaseASRAdapter):
                     if start_sec < prev["end"]:
                         prev["end"] = max(prev["start"] + 0.1, start_sec - 0.02)
                 sanitized_chunks.append({"start": start_sec, "end": end_sec, "text": c["text"].strip()})
+
+            # Bridge micro-gaps (< 80ms) between adjacent spoken phrases without altering real timestamps
+            for i in range(len(sanitized_chunks) - 1):
+                curr_c = sanitized_chunks[i]
+                next_start = sanitized_chunks[i + 1]["start"]
+                gap = next_start - curr_c["end"]
+                if 0.01 < gap <= 0.08:
+                    curr_c["end"] = next_start - 0.01
 
             transcript_segments: List[TranscriptSegment] = []
             idx = 1
@@ -182,6 +205,9 @@ class WhisperASRAdapter(BaseASRAdapter):
                 f"(Language: {info.language}, prob: {info.language_probability:.2f})"
             )
             return transcript_segments
+        except Exception as e:
+            logger.error(f"Whisper transcription failed on {audio_path}: {e}")
+            raise CVVFError(f"Transcription failed: {e}")
         except Exception as e:
             logger.error(f"Whisper transcription failed on {audio_path}: {e}")
             raise CVVFError(f"Transcription failed: {e}")

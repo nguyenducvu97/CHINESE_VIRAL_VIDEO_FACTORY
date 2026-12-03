@@ -104,6 +104,7 @@ class DiscoveryService:
         page: int = 1,
         page_size: int = 20,
         dry_run: bool = False,
+        max_duration_minutes: Optional[int] = None,
     ) -> DiscoveryRunResult:
         """Search videos across registered adapters with persistent deduplication.
         Excludes any video already marked as DOWNLOADED with verified file on disk.
@@ -128,14 +129,31 @@ class DiscoveryService:
 
         for name, adapter in targets.items():
             try:
-                items = adapter.search(
-                    keyword=keyword,
-                    category=category,
-                    order=order,
-                    page=page,
-                    page_size=page_size,
-                    dry_run=dry_run,
-                )
+                try:
+                    items = adapter.search(
+                        keyword=keyword,
+                        category=category,
+                        order=order,
+                        page=page,
+                        page_size=page_size,
+                        dry_run=dry_run,
+                        max_duration_minutes=max_duration_minutes,
+                    )
+                except TypeError:
+                    items = adapter.search(
+                        keyword=keyword,
+                        category=category,
+                        order=order,
+                        page=page,
+                        page_size=page_size,
+                        dry_run=dry_run,
+                    )
+                if max_duration_minutes is not None and max_duration_minutes > 0:
+                    max_sec = max_duration_minutes * 60
+                    items = [
+                        it for it in items
+                        if it.duration_seconds is None or it.duration_seconds <= max_sec
+                    ]
                 all_fetched.extend(items)
                 logger.info(f"Adapter '{name}' search returned {len(items)} items")
             except Exception as e:

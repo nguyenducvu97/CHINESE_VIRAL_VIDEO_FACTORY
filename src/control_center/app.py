@@ -8,12 +8,14 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
+import requests
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -30,6 +32,11 @@ from src.dubbing.service import DubbingService
 from src.rendering.ffmpeg_worker import FFmpegRenderWorker
 from src.scoring.viral_scorer import ViralScorer
 from src.subtitle.adapters.drama_translator import DramaTranslationAdapter
+from src.subtitle.adapters.gemini_translator import (
+    GeminiTranslationAdapter,
+    load_gemini_settings,
+    save_gemini_settings,
+)
 from src.subtitle.adapters.google_translate_adapter import GoogleTranslateAdapter
 from src.subtitle.adapters.glossary_translator import GlossaryTranslationAdapter
 from src.subtitle.adapters.whisper_asr import WhisperASRAdapter
@@ -90,7 +97,7 @@ download_queue_mgr = DownloadQueueManager(
 )
 batch_dubbing_mgr = BatchDubbingManager(
     catalog_db=catalog_db,
-    asr_adapter=WhisperASRAdapter(model_name="base"),
+    asr_adapter=WhisperASRAdapter(model_name="auto"),
     translation_adapter=DramaTranslationAdapter(),
     tts_adapter=EdgeTTSAdapter(),
     output_dir=DEFAULT_DOWNLOAD_DIR / "dubbed",
@@ -136,6 +143,7 @@ class SearchRequest(BaseModel):
     page: int = 1
     page_size: int = 12
     dry_run: bool = False
+    max_duration_minutes: Optional[int] = 30
 
 
 class EnqueueItem(BaseModel):
@@ -143,6 +151,7 @@ class EnqueueItem(BaseModel):
     title: str
     platform: str
     item_id: str
+    translated_title: Optional[str] = None
 
 
 class EnqueueRequest(BaseModel):
@@ -150,6 +159,7 @@ class EnqueueRequest(BaseModel):
     auto_dub: bool = False
     voice_id: str = "vi-VN-HoaiMyNeural"
     translation_engine: str = "drama_ai"
+    dub_mode: str = "both"
     hardsub: bool = True
     sub_bg_box: bool = True
 
@@ -158,18 +168,75 @@ class DubbingEnqueueRequest(BaseModel):
     dedup_keys: List[str]
     voice_id: str = "vi-VN-HoaiMyNeural"
     translation_engine: str = "drama_ai"
+    dub_mode: str = "both"
     hardsub: bool = True
     sub_bg_box: bool = True
-    ducking_volume: float = 0.20
+    ducking_volume: float = 0.15
+
+
+class DeleteVideosRequest(BaseModel):
+    dedup_keys: List[str]
+    delete_files: bool = True
+
+
+class ClearHistoryRequest(BaseModel):
+    delete_files: bool = False
 
 
 # -------------------------------------------------------------
 # MVP CORE ENDPOINTS (Search, Queue, History, Open Folder)
 # -------------------------------------------------------------
 
+def _translate_vi_query_to_zh(keyword: str) -> str:
+    """Convert Vietnamese/Latin search query into natural Chinese search keywords for Bilibili."""
+    clean = (keyword or "").strip()
+    if not clean or re.search(r"[\u4e00-\u9fff]", clean):
+        return clean
+
+    # 1. Try Gemini if configured for accurate idiom/series keyword mapping (e.g. '8 lạng nửa cân' -> '半斤八两')
+    cfg = load_gemini_settings()
+    if cfg.get("gemini_api_key"):
+        try:
+            adapter = GeminiTranslationAdapter()
+            prompt = (
+                "Chuyển từ khóa tìm kiếm phim/video tiếng Việt sau thành từ khóa tìm kiếm tiếng Trung ngắn gọn, "
+                "chuẩn xác nhất để tìm trên Bilibili (chỉ trả về JSON {\"zh\": \"...\"}).\n"
+                f"Từ khóa: {clean}"
+            )
+            res = adapter._call_gemini_json(prompt)
+            zh = str(res.get("zh", "")).strip() if isinstance(res, dict) else ""
+            if zh and re.search(r"[\u4e00-\u9fff]", zh):
+                return zh
+        except Exception as exc:
+            logger.warning(f"Gemini query translation failed ({exc}); falling back to Google Translate.")
+
+    # 2. Fallback to Google Translate vi -> zh-CN
+    try:
+        resp = requests.get(
+            "https://translate.googleapis.com/translate_a/single",
+            params={"client": "gtx", "sl": "vi", "tl": "zh-CN", "dt": "t", "q": clean},
+            timeout=5,
+        )
+        if resp.status_code == 200:
+            data = resp.json()
+            zh = "".join(part[0] for part in data[0] if part and part[0]).strip()
+            if zh:
+                return zh
+    except Exception as exc:
+        logger.warning(f"Google query translation failed ({exc})")
+
+    return clean
+
+
+def _is_series_video(title: str, tags: Optional[List[str]] = None) -> bool:
+    """Detect whether a video is part of a multi-episode series / collection."""
+    haystack = f"{title} {' '.join(tags or [])}"
+    return bool(re.search(r"(全集|合集|第\s*\d+\s*集|系列|连续|P\d+|EP\s*\d+|tập\s*\d+|nhiều tập)", haystack, re.IGNORECASE))
+
+
 @app.post("/api/search")
 def search_videos_endpoint(req: SearchRequest):
-    """Search videos from real source (Bilibili) or dry run, excluding already DOWNLOADED videos."""
+    """Search hot/viral videos from Bilibili, excluding already downloaded or Vietsubbed videos."""
     log_operation("SEARCH_RUN", req.keyword, "STARTED", f"platform={req.platform}, cat={req.category}")
 
     # Validate platform support
@@ -182,42 +249,81 @@ def search_videos_endpoint(req: SearchRequest):
         }
 
     try:
-        res = discovery_service.search_videos(
-            keyword=req.keyword,
-            category=req.category,
-            order=req.order,
-            platform_name=req.platform if req.platform != "all" else "bilibili",
-            page=req.page,
-            page_size=req.page_size,
-            dry_run=req.dry_run,
-        )
+        resolved_keyword = _translate_vi_query_to_zh(req.keyword)
+        platform = req.platform if req.platform != "all" else "bilibili"
+        collected_items = []
+        seen_keys = set()
+        total_filtered = 0
+        all_errors = []
+
+        # Auto-paginate up to 3 extra pages if many items were filtered out (duration / already Vietsubbed / downloaded)
+        max_extra_pages = 0 if (req.dry_run or (req.category or "").lower() == "trending") else 3
+        for offset in range(max_extra_pages + 1):
+            res = discovery_service.search_videos(
+                keyword=resolved_keyword,
+                category=req.category,
+                order=req.order,
+                platform_name=platform,
+                page=req.page + offset,
+                page_size=req.page_size,
+                dry_run=req.dry_run,
+                max_duration_minutes=req.max_duration_minutes,
+            )
+            total_filtered += res.duplicates_filtered
+            all_errors.extend(res.errors)
+            for it in res.items:
+                if it.dedup_key not in seen_keys:
+                    seen_keys.add(it.dedup_key)
+                    collected_items.append(it)
+            if len(collected_items) >= req.page_size or not res.items:
+                break
+
+        collected_items = collected_items[: req.page_size]
 
         # Batch translate titles into natural Vietnamese
-        translator = DramaTranslationAdapter()
-        raw_titles = [it.title for it in res.items]
+        gemini_cfg = load_gemini_settings()
+        translator = (
+            GeminiTranslationAdapter()
+            if gemini_cfg.get("gemini_api_key")
+            else DramaTranslationAdapter()
+        )
+        raw_titles = [it.title for it in collected_items]
         vi_titles = translator.translate_titles_batch(raw_titles) if raw_titles else []
 
         output_items = []
-        for it, vi_title in zip(res.items, vi_titles or [""] * len(res.items)):
+        for it, vi_title in zip(collected_items, vi_titles or [""] * len(collected_items)):
             if vi_title:
                 it.translated_title = vi_title
-            # Score viral potential
             scored = viral_scorer.score_video(it)
             d = it.model_dump()
             d["scored"] = scored.model_dump()
             d["translated_title"] = vi_title or it.translated_title
-            # Check DB status
+            d["is_series"] = _is_series_video(it.title, it.tags) or _is_series_video(d["translated_title"] or "")
             db_rec = catalog_db.get_by_dedup_key(it.dedup_key)
             d["download_status"] = db_rec["download_status"] if db_rec else DownloadStatus.DISCOVERED
             output_items.append(d)
 
-        log_operation("SEARCH_RUN", req.keyword, "COMPLETED", f"Found {len(output_items)} items")
+        # Re-rank locally by real interaction / views when user asks for hot/views/scores
+        if req.order in ("scores", "interaction"):
+            output_items.sort(
+                key=lambda x: (
+                    x["scored"].get("measured_viral_score")
+                    or x["scored"].get("inferred_potential_score")
+                    or 0
+                ),
+                reverse=True,
+            )
+        elif req.order in ("views", "click"):
+            output_items.sort(key=lambda x: (x.get("metrics") or {}).get("views") or 0, reverse=True)
+
+        log_operation("SEARCH_RUN", req.keyword, "COMPLETED", f"Found {len(output_items)} items (query={resolved_keyword})")
         return {
             "total": len(output_items),
             "videos": output_items,
             "platform_supported": True,
-            "duplicates_filtered": res.duplicates_filtered,
-            "errors": res.errors,
+            "resolved_query": resolved_keyword,
+            "duplicates_filtered": total_filtered,
+            "errors": all_errors,
         }
     except Exception as e:
         log_operation("SEARCH_RUN", req.keyword, "FAILED", str(e))
@@ -242,6 +348,7 @@ def enqueue_downloads_endpoint(req: EnqueueRequest):
                         dedup_key=item.dedup_key,
                         voice_id=req.voice_id,
                         translation_engine=req.translation_engine,
+                        dub_mode=req.dub_mode,
                         hardsub=req.hardsub,
                         sub_bg_box=req.sub_bg_box,
                     )
@@ -257,15 +364,16 @@ def enqueue_downloads_endpoint(req: EnqueueRequest):
         # Build post-download callback if auto-dubbing requested
         on_complete = None
         if req.auto_dub:
-            def _make_auto_dub_cb(dkey: str, vid: str, eng: str, hsub: bool, sbox: bool):
+            def _make_auto_dub_cb(dkey: str, vid: str, eng: str, dmode: str, hsub: bool, sbox: bool):
                 return lambda t: batch_dubbing_mgr.enqueue_video(
                     dedup_key=dkey,
                     voice_id=vid,
                     translation_engine=eng,
+                    dub_mode=dmode,
                     hardsub=hsub,
                     sub_bg_box=sbox,
                 )
-            on_complete = _make_auto_dub_cb(item.dedup_key, req.voice_id, req.translation_engine, req.hardsub, req.sub_bg_box)
+            on_complete = _make_auto_dub_cb(item.dedup_key, req.voice_id, req.translation_engine, req.dub_mode, req.hardsub, req.sub_bg_box)
 
         task = download_queue_mgr.enqueue(
             dedup_key=item.dedup_key,
@@ -274,6 +382,7 @@ def enqueue_downloads_endpoint(req: EnqueueRequest):
             item_id=item.item_id,
             stream_resolver=resolver,
             on_complete_callback=on_complete,
+            translated_title=item.translated_title,
         )
         enqueued_count += 1
         tasks_info.append(task.to_dict())
@@ -308,6 +417,120 @@ def retry_failed_download(dedup_key: str):
     return {"status": "success", "message": f"Retried task {dedup_key}"}
 
 
+def rename_disk_files_to_vietnamese(db: VideoCatalogDB) -> int:
+    """Rename downloaded and rendered files on disk to match their Vietnamese translated title."""
+    from src.downloader.queue_manager import sanitize_filename
+    history = db.list_download_history()
+    renamed_count = 0
+
+    for rec in history:
+        vi_title = rec.get("translated_title")
+        if not vi_title:
+            continue
+
+        item_id = rec.get("source_item_id") or rec["dedup_key"].split(":")[-1]
+        clean_title = sanitize_filename(vi_title)
+        canonical_stem = f"{clean_title}_{item_id}"
+
+        # 1. Downloaded video file
+        old_download = rec.get("downloaded_file_path")
+        if old_download and os.path.exists(old_download):
+            old_p = Path(old_download)
+            if old_p.stem != canonical_stem:
+                new_p = old_p.parent / f"{canonical_stem}{old_p.suffix}"
+                try:
+                    if new_p.resolve() != old_p.resolve():
+                        if new_p.exists():
+                            new_p.unlink()
+                        old_p.rename(new_p)
+                        db.update_file_paths(rec["dedup_key"], downloaded_file_path=str(new_p))
+                        renamed_count += 1
+                        logger.info(f"Renamed downloaded file: {old_p.name} -> {new_p.name}")
+                except Exception as e:
+                    logger.warning(f"Could not rename {old_p}: {e}")
+
+        # 2. Dubbed / Rendered video file
+        old_dubbed = rec.get("dubbed_video_path")
+        if old_dubbed and os.path.exists(old_dubbed):
+            old_p = Path(old_dubbed)
+            prefix = ""
+            if old_p.name.startswith("DUBBED_VIETSUB_"):
+                prefix = "DUBBED_VIETSUB_"
+            elif old_p.name.startswith("VIETSUB_"):
+                prefix = "VIETSUB_"
+            elif old_p.name.startswith("DUBBED_"):
+                prefix = "DUBBED_"
+
+            expected_name = f"{prefix}{canonical_stem}{old_p.suffix}"
+            if old_p.name != expected_name:
+                new_p = old_p.parent / expected_name
+                try:
+                    if new_p.resolve() != old_p.resolve():
+                        if new_p.exists():
+                            new_p.unlink()
+                        old_p.rename(new_p)
+                        db.update_file_paths(rec["dedup_key"], dubbed_video_path=str(new_p))
+                        renamed_count += 1
+                        logger.info(f"Renamed dubbed file: {old_p.name} -> {new_p.name}")
+                except Exception as e:
+                    logger.warning(f"Could not rename {old_p}: {e}")
+
+        # 3. Vietsub SRT file
+        old_srt = rec.get("vietsub_srt_path")
+        if old_srt and os.path.exists(old_srt):
+            old_p = Path(old_srt)
+            expected_srt = f"{canonical_stem}_vietsub.srt"
+            if old_p.name != expected_srt:
+                new_p = old_p.parent / expected_srt
+                try:
+                    if new_p.resolve() != old_p.resolve():
+                        if new_p.exists():
+                            new_p.unlink()
+                        old_p.rename(new_p)
+                        db.update_file_paths(rec["dedup_key"], vietsub_srt_path=str(new_p))
+                        renamed_count += 1
+                        logger.info(f"Renamed SRT file: {old_p.name} -> {new_p.name}")
+                except Exception as e:
+                    logger.warning(f"Could not rename {old_p}: {e}")
+
+    # Sweep any auxiliary/orphan files on disk matching _(BV\w+)
+    item_map = {}
+    for h in history:
+        iid = h.get("source_item_id") or h["dedup_key"].split(":")[-1]
+        if h.get("translated_title"):
+            item_map[iid] = sanitize_filename(h["translated_title"])
+
+    for folder in [DEFAULT_DOWNLOAD_DIR, DEFAULT_DOWNLOAD_DIR / "dubbed"]:
+        if not folder.exists():
+            continue
+        for f in folder.glob("*"):
+            if f.is_dir():
+                continue
+            m = re.search(r"_(BV[0-9a-zA-Z]+)(.*)$", f.name)
+            if m:
+                iid = m.group(1)
+                suffix_extra = m.group(2)
+                if iid in item_map:
+                    prefix = ""
+                    for p in ["DUBBED_VIETSUB_", "VIETSUB_", "DUBBED_"]:
+                        if f.name.startswith(p):
+                            prefix = p
+                            break
+                    clean_title = item_map[iid]
+                    new_name = f"{prefix}{clean_title}_{iid}{suffix_extra}"
+                    if f.name != new_name:
+                        target = folder / new_name
+                        try:
+                            if target.exists():
+                                target.unlink()
+                            f.rename(target)
+                            renamed_count += 1
+                        except Exception as e:
+                            logger.warning(f"Could not rename orphan file {f}: {e}")
+
+    return renamed_count
+
+
 @app.get("/api/download/history")
 def get_download_history(status: Optional[str] = None):
     """Retrieve full catalog and download history from SQLite, auto-translating any untranslated titles."""
@@ -318,7 +541,12 @@ def get_download_history(status: Optional[str] = None):
     untranslated = [h for h in history if not h.get("translated_title") and h.get("original_title")]
     if untranslated:
         try:
-            translator = DramaTranslationAdapter()
+            gemini_cfg = load_gemini_settings()
+            translator = (
+                GeminiTranslationAdapter()
+                if gemini_cfg["gemini_api_key"]
+                else DramaTranslationAdapter()
+            )
             zh_titles = [h["original_title"] for h in untranslated]
             vi_titles = translator.translate_titles_batch(zh_titles)
             for h, vi in zip(untranslated, vi_titles):
@@ -328,6 +556,11 @@ def get_download_history(status: Optional[str] = None):
         except Exception as e:
             logger.warning(f"Auto-translation of history titles failed: {e}")
 
+    # Synchronize and rename disk files to Vietnamese titles
+    rename_disk_files_to_vietnamese(catalog_db)
+
+    # Refresh history after renaming
+    history = catalog_db.list_download_history(status=status)
     stats = catalog_db.get_catalog_statistics()
     return {
         "stats": stats,
@@ -337,13 +570,19 @@ def get_download_history(status: Optional[str] = None):
 
 @app.post("/api/catalog/translate-titles")
 def translate_catalog_titles_endpoint(force: bool = False):
-    """Translate or refresh all video titles in catalog to Vietnamese."""
+    """Translate or refresh all video titles in catalog to Vietnamese and sync disk filenames."""
     history = catalog_db.list_download_history()
     to_translate = [h for h in history if (force or not h.get("translated_title")) and h.get("original_title")]
     if not to_translate:
-        return {"translated_count": 0, "message": "Tất cả tiêu đề đã có bản dịch tiếng Việt."}
+        renamed = rename_disk_files_to_vietnamese(catalog_db)
+        return {"translated_count": 0, "renamed_files": renamed, "message": "Tất cả tiêu đề đã có bản dịch tiếng Việt."}
 
-    translator = DramaTranslationAdapter()
+    gemini_cfg = load_gemini_settings()
+    translator = (
+        GeminiTranslationAdapter()
+        if gemini_cfg["gemini_api_key"]
+        else DramaTranslationAdapter()
+    )
     zh_titles = [h["original_title"] for h in to_translate]
     vi_titles = translator.translate_titles_batch(zh_titles)
 
@@ -351,10 +590,41 @@ def translate_catalog_titles_endpoint(force: bool = False):
         if vi:
             catalog_db.update_translated_title(h["dedup_key"], vi)
 
+    renamed = rename_disk_files_to_vietnamese(catalog_db)
+
     return {
         "translated_count": len(to_translate),
-        "message": f"Đã dịch thành công {len(to_translate)} tiêu đề video sang tiếng Việt.",
+        "renamed_files": renamed,
+        "message": f"Đã dịch thành công {len(to_translate)} tiêu đề và đồng bộ {renamed} tệp tin sang tiếng Việt.",
     }
+
+
+@app.post("/api/catalog/delete")
+def delete_videos_endpoint(req: DeleteVideosRequest):
+    """Delete single or multiple videos from catalog and optionally remove disk files."""
+    if not req.dedup_keys:
+        raise HTTPException(status_code=400, detail="Chưa chọn video nào để xoá")
+    res = catalog_db.delete_videos_batch(req.dedup_keys, delete_files=req.delete_files)
+    log_operation(
+        "CATALOG_DELETE",
+        f"{res['deleted_count']} items",
+        "SUCCESS",
+        f"Xoá {res['deleted_count']}/{len(req.dedup_keys)} video. Tệp đĩa đã xoá: {len(res['files_deleted'])}",
+    )
+    return res
+
+
+@app.post("/api/catalog/clear-history")
+def clear_history_endpoint(req: ClearHistoryRequest):
+    """Clear all catalog video records and optionally remove files from disk."""
+    res = catalog_db.clear_all_history(delete_files=req.delete_files)
+    log_operation(
+        "CATALOG_CLEAR_HISTORY",
+        f"{res['cleared_count']} records",
+        "SUCCESS",
+        f"Đã xoá toàn bộ {res['cleared_count']} bản ghi lịch sử. Tệp đĩa đã xoá: {len(res['files_deleted'])}",
+    )
+    return res
 
 
 @app.post("/api/open-downloads")
@@ -400,6 +670,7 @@ def enqueue_dubbing_endpoint(req: DubbingEnqueueRequest):
         dedup_keys=req.dedup_keys,
         voice_id=req.voice_id,
         translation_engine=req.translation_engine,
+        dub_mode=req.dub_mode,
         hardsub=req.hardsub,
         sub_bg_box=req.sub_bg_box,
         ducking_volume=req.ducking_volume,
@@ -408,7 +679,7 @@ def enqueue_dubbing_endpoint(req: DubbingEnqueueRequest):
         "DUBBING_ENQUEUE",
         f"{len(enqueued_items)} items",
         "SUCCESS",
-        f"Voice: {req.voice_id}, Engine: {req.translation_engine}, Hardsub: {req.hardsub}, SubBox: {req.sub_bg_box}",
+        f"Voice: {req.voice_id}, Mode: {req.dub_mode}, Engine: {req.translation_engine}, Hardsub: {req.hardsub}, SubBox: {req.sub_bg_box}",
     )
     return {
         "status": "success",
@@ -424,9 +695,21 @@ def get_dubbing_queue():
 
 
 @app.post("/api/dubbing/retry/{dedup_key:path}")
-def retry_dubbing_endpoint(dedup_key: str, translation_engine: str = "drama_ai", sub_bg_box: bool = True):
+def retry_dubbing_endpoint(
+    dedup_key: str,
+    voice_id: str = "vi-VN-HoaiMyNeural",
+    translation_engine: str = "drama_ai",
+    dub_mode: str = "both",
+    sub_bg_box: bool = True,
+):
     """Retry a failed dubbing task."""
-    item = batch_dubbing_mgr.enqueue_video(dedup_key, translation_engine=translation_engine, sub_bg_box=sub_bg_box)
+    item = batch_dubbing_mgr.enqueue_video(
+        dedup_key,
+        voice_id=voice_id,
+        translation_engine=translation_engine,
+        dub_mode=dub_mode,
+        sub_bg_box=sub_bg_box,
+    )
     return {"status": "success", "item": item.model_dump()}
 
 
@@ -467,6 +750,12 @@ def open_dubbed_folder():
 # -------------------------------------------------------------
 # LEGACY PIPELINE ENDPOINTS (Preserved for 100% Contract Protection)
 # -------------------------------------------------------------
+
+@app.get("/favicon.ico")
+def get_favicon():
+    """Return empty 204 No Content for favicon to prevent 404 in browser console."""
+    return Response(status_code=204)
+
 
 @app.get("/api/health")
 def get_health():
@@ -650,6 +939,82 @@ def process_full_pipeline(dedup_key: str):
         "rendered_video": render_res.output_video_path,
         "qc_passed": render_res.qc_inspection.is_valid,
     }
+
+
+# Gemini AI Settings Endpoints
+class GeminiSettingsRequest(BaseModel):
+    api_key: Optional[str] = None
+    model: str = "gemini-flash-latest"
+    optimize_for_tts: bool = True
+    clear_key: bool = False
+
+
+@app.get("/api/settings/gemini")
+def get_gemini_settings_endpoint():
+    """Return masked Gemini API settings."""
+    cfg = load_gemini_settings()
+    key = cfg["gemini_api_key"]
+    masked = ""
+    if key:
+        masked = f"{key[:4]}...{key[-4:]}" if len(key) > 8 else "****"
+    return {
+        "has_api_key": bool(key),
+        "masked_key": masked,
+        "gemini_model": cfg["gemini_model"],
+        "gemini_optimize_for_tts": cfg["gemini_optimize_for_tts"],
+    }
+
+
+@app.post("/api/settings/gemini")
+def save_gemini_settings_endpoint(req: GeminiSettingsRequest):
+    """Save Gemini API key & preferences to data/settings.json."""
+    current = load_gemini_settings()
+    if req.clear_key:
+        new_key = ""
+    elif req.api_key is not None and req.api_key.strip() and "..." not in req.api_key:
+        new_key = req.api_key.strip()
+    else:
+        new_key = current["gemini_api_key"]
+
+    saved = save_gemini_settings(
+        api_key=new_key,
+        model=req.model,
+        optimize_for_tts=req.optimize_for_tts,
+    )
+    key = saved["gemini_api_key"]
+    masked = (f"{key[:4]}...{key[-4:]}" if len(key) > 8 else "****") if key else ""
+    log_operation("GEMINI_SETTINGS", "gemini", "UPDATED", f"model={saved['gemini_model']}, has_key={bool(key)}")
+    return {
+        "status": "success",
+        "has_api_key": bool(key),
+        "masked_key": masked,
+        "gemini_model": saved["gemini_model"],
+        "gemini_optimize_for_tts": saved["gemini_optimize_for_tts"],
+    }
+
+
+@app.post("/api/settings/gemini/test")
+def test_gemini_settings_endpoint(req: GeminiSettingsRequest):
+    """Test Gemini API connectivity with supplied or saved API key."""
+    current = load_gemini_settings()
+    key = (
+        req.api_key.strip()
+        if req.api_key and req.api_key.strip() and "..." not in req.api_key
+        else current["gemini_api_key"]
+    )
+    if not key:
+        raise HTTPException(status_code=400, detail="Vui lòng nhập Gemini API Key trước khi kiểm tra.")
+
+    adapter = GeminiTranslationAdapter(
+        api_key=key,
+        model_name=req.model,
+        optimize_for_tts=req.optimize_for_tts,
+    )
+    try:
+        res = adapter.test_connection()
+        return {"status": "success", **res}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Kết nối Gemini thất bại: {exc}")
 
 
 # Mount Static Frontend UI

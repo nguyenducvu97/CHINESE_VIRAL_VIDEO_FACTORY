@@ -184,3 +184,39 @@ def test_api_dubbing_endpoints(client):
     empty_res = client.post("/api/dubbing/enqueue", json={"dedup_keys": []})
     assert empty_res.status_code == 400
 
+
+def test_api_catalog_delete_and_clear_endpoints(client):
+    """Verify delete video and clear history API endpoints."""
+    # 1. Enqueue an item
+    client.post(
+        "/api/download/enqueue",
+        json={
+            "items": [
+                {
+                    "dedup_key": "bilibili:BV_API_DEL_TEST",
+                    "title": "API Delete Test",
+                    "platform": "bilibili",
+                    "item_id": "BV_API_DEL_TEST",
+                }
+            ]
+        },
+    )
+
+    # 2. Delete the item
+    del_res = client.post(
+        "/api/catalog/delete",
+        json={"dedup_keys": ["bilibili:BV_API_DEL_TEST"], "delete_files": False},
+    )
+    assert del_res.status_code == 200
+    assert del_res.json()["deleted_count"] == 1
+
+    # 3. Reject empty delete
+    empty_del = client.post("/api/catalog/delete", json={"dedup_keys": []})
+    assert empty_del.status_code == 400
+
+    # 4. Clear history endpoint
+    clear_res = client.post("/api/catalog/clear-history", json={"delete_files": False})
+    assert clear_res.status_code == 200
+    assert "cleared_count" in clear_res.json()
+
+

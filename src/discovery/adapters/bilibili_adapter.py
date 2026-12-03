@@ -25,7 +25,8 @@ logger = logging.getLogger(__name__)
 CATEGORY_KEYWORD_MAP: Dict[str, str] = {
     "short_film": "短剧",
     "phim_ngan": "短剧",
-    "drama": "影视",
+    "series": "短剧全集",
+    "drama": "电视剧",
     "phim_bo": "电视剧",
     "movie_clip": "电影片段",
     "trich_doan": "电影片段",
@@ -33,11 +34,13 @@ CATEGORY_KEYWORD_MAP: Dict[str, str] = {
     "giai_tri": "娱乐",
     "comedy": "搞笑",
     "hai": "搞笑",
+    "pets": "萌宠搞笑",
     "romance": "爱情",
     "tinh_cam": "爱情",
     "action": "动作",
     "hanh_dong": "动作",
     "viral": "热门",
+    "trending": "热门",
 }
 
 # Sample offline fixture for dry-run testing and offline fallback
@@ -470,14 +473,25 @@ class BilibiliDiscoveryAdapter(BaseDiscoveryAdapter):
         page: int = 1,
         page_size: int = 20,
         dry_run: bool = False,
+        max_duration_minutes: Optional[int] = None,
     ) -> List[StandardVideoItem]:
         """Search videos on Bilibili by keyword, category, and sort order."""
+        clean_kw = (keyword or "").strip()
+        clean_cat = (category or "").strip().lower()
+
+        # When browsing Trending Hot Ranking directly
+        if clean_cat == "trending" and (not clean_kw or clean_kw in ("热门", "trending", "hot")):
+            return self.fetch_trending(page=page, page_size=page_size, dry_run=dry_run)
+
         query_parts: List[str] = []
-        if keyword and keyword.strip():
-            query_parts.append(keyword.strip())
-        if category:
-            cat_keyword = CATEGORY_KEYWORD_MAP.get(category.lower(), category.strip())
-            if cat_keyword and cat_keyword not in query_parts:
+        if clean_kw:
+            query_parts.append(clean_kw)
+            # Only append series suffix when user explicitly selects series/multi-episode category
+            if clean_cat == "series" and not any(t in clean_kw for t in ("全集", "合集", "集")):
+                query_parts.append("全集")
+        elif clean_cat:
+            cat_keyword = CATEGORY_KEYWORD_MAP.get(clean_cat, category.strip())
+            if cat_keyword:
                 query_parts.append(cat_keyword)
 
         final_query = " ".join(query_parts) if query_parts else "短剧"
@@ -487,8 +501,10 @@ class BilibiliDiscoveryAdapter(BaseDiscoveryAdapter):
             "click": "click",
             "latest": "pubdate",
             "pubdate": "pubdate",
-            "scores": "scores",
-            "interaction": "scores",
+            "scores": "stow",
+            "stow": "stow",
+            "interaction": "dm",
+            "dm": "dm",
             "totalrank": "totalrank",
         }
         bilibili_order = order_map.get(order.lower(), "totalrank")
@@ -513,15 +529,19 @@ class BilibiliDiscoveryAdapter(BaseDiscoveryAdapter):
 
         def _request_search() -> List[Dict[str, Any]]:
             client = self._get_client()
+            search_params: Dict[str, Any] = {
+                "search_type": "video",
+                "keyword": final_query,
+                "page": page,
+                "pagesize": page_size,
+                "order": bilibili_order,
+            }
+            # Bilibili duration filter: 1 = <10m, 2 = 10-30m
+            if max_duration_minutes is not None and 0 < max_duration_minutes <= 10:
+                search_params["duration"] = 1
             resp = client.get(
                 self.SEARCH_API_URL,
-                params={
-                    "search_type": "video",
-                    "keyword": final_query,
-                    "page": page,
-                    "pagesize": page_size,
-                    "order": bilibili_order,
-                },
+                params=search_params,
             )
             if resp.status_code == 412:
                 raise SourceBlockedError(

@@ -71,7 +71,42 @@ CHINESE_DRAMA_IDIOMS: Dict[str, str] = {
     "芭比Q": "toang rồi xong đời",
     "破防": "sụp đổ tâm lý",
     "吃瓜": "hóng hớt kịch hay",
+    # Family, Comedy & Viral Drama colloquialisms
+    "闹哪样": "làm trò gì thế",
+    "想闹哪样": "muốn làm trò gì thế",
+    "不科学": "không khoa học chút nào",
+    "你这不科学": "Mẹ làm thế không khoa học chút nào",
+    "你的不科学": "Mẹ làm thế không khoa học chút nào",
+    "流落街头": "lang bạt đầu đường xó chợ",
+    "人不能缺钙对吧": "Con người không thể thiếu canxi được, đúng không?",
+    "人不能缺钙": "con người không thể thiếu canxi",
+    "缺钙": "thiếu canxi",
+    "骨质疏松": "loãng xương",
+    "当代二十四孝": "Nhị thập tứ hiếu thời hiện đại",
+    "二十四孝": "nhị thập tứ hiếu",
+    "自取其辱": "tự chuốc nhục vào thân",
+    "浑身没力气": "toàn thân bủn rủn mất hết sức lực",
+    "无心工作": "chẳng còn tâm trí đâu làm việc",
+    "长身体": "tuổi phát triển",
+    "嫌妈妈老了": "chê mẹ già rồi chứ gì",
+    "去养老院": "vào viện dưỡng lão",
+    "治百病": "chữa khỏi mọi bệnh tật",
 }
+
+# Pre-translation normalization rules to fix common ASR homophone misrecognitions
+PRE_TRANSLATION_REPLACEMENTS = [
+    (re.compile(r"你的不科学"), "你这不科学"),
+    (re.compile(r"堵[着]?疏松"), "骨质疏松"),
+    (re.compile(r"忽视书搜"), "骨质疏松"),
+    (re.compile(r"五只师送"), "骨质疏松"),
+    (re.compile(r"缺了?盖"), "缺钙"),
+    (re.compile(r"加花生米"), "夹花生米"),
+    (re.compile(r"当[代家]24[校孝]"), "当代二十四孝"),
+    (re.compile(r"当代二十四校"), "当代二十四孝"),
+    (re.compile(r"自取其[乳辱]"), "自取其辱"),
+    (re.compile(r"养老院交警局"), "养老院"),
+    (re.compile(r"交给你几年"), "去养老院"),
+]
 
 # Post-translation fix patterns to eliminate literal machine translationese
 POST_TRANSLATION_FIXES = [
@@ -88,6 +123,26 @@ POST_TRANSLATION_FIXES = [
     (re.compile(r"\bquyên góp cho hai trưởng nhóm\b", re.I), "kinh động đến cả hai vị tổ trưởng"),
     (re.compile(r"^Nói chuyện\b", re.I), "Nói mau!"),
     (re.compile(r"\bChỉ có vậy thôi\b", re.I), "Cứ quyết định thế đi"),
+    (re.compile(r"\bTôi uống rượu\b", re.I), "Con uống mà"),
+    (re.compile(r"\bCủa bạn thì không khoa học\b", re.I), "Mẹ làm thế không khoa học chút nào"),
+    (re.compile(r"\bCô ấy không thích uống sữa\b", re.I), "Con không thích uống sữa"),
+    (re.compile(r"\bHai mươi bốn tấm gương hiếu thảo.*\b", re.I), "Nhị thập tứ hiếu thời hiện đại"),
+    (re.compile(r"\bvà tự gây ô nhục cho mình\b", re.I), "tự chuốc nhục vào thân"),
+    (re.compile(r"\btự gây ô nhục cho mình\b", re.I), "tự chuốc nhục vào thân"),
+    (re.compile(r"\bkhông có sức mạnh toàn thân\b", re.I), "toàn thân bủn rủn mất hết sức lực"),
+    (re.compile(r"\bđậu phộng vào đũa\b", re.I), "dùng đũa gắp lạc"),
+    (re.compile(r"\bDùng ít hơn, bạn biết không\b", re.I), "Phải dùng thìa, biết chưa"),
+    (re.compile(r"\bBạn nghĩ mẹ già đi\b", re.I), "Con chê mẹ già rồi chứ gì"),
+    (re.compile(r"\bTôi sẽ vào viện dưỡng lão và để bạn lo.*\b", re.I), "Mẹ sẽ vào viện dưỡng lão cho con rảnh nợ"),
+    (re.compile(r"\blàm sao anh ta lại ra đường được\b", re.I), "sao lại thành lang bạt đầu đường xó chợ được"),
+    (re.compile(r"\bở viện dưỡng lão của cảnh sát giao thông\b", re.I), "vào viện dưỡng lão"),
+    (re.compile(r"\bviện dưỡng lão của cảnh sát giao thông\b", re.I), "viện dưỡng lão"),
+    (re.compile(r"\bthời nhà Tống.*\b", re.I), "loãng xương"),
+    (re.compile(r"\btỉnh đại học lớn nhất\b", re.I), "lòng hiếu thảo lớn nhất"),
+    (re.compile(r"\bNó có ngăn được sự lỏng lẻo không\b", re.I), "chẳng phải sẽ bị loãng xương sao"),
+    (re.compile(r"\bSau khi nới lỏng tắc nghẽn\b", re.I), "sau khi bị loãng xương rồi"),
+    (re.compile(r"\bCứ đưa trực tiếp cho bò đi\b", re.I), "cứ trao thẳng giải cho bò sữa là xong"),
+    (re.compile(r"\bCứ đưa trực tiếp cho bò\b", re.I), "cứ trao thẳng giải cho bò sữa là xong"),
     # Title & Slang fixes
     (re.compile(r'["“\']?Studio Diary:?\s*Can\'t Run Away["”\']?', re.I), "「Nhật Ký Phim Trường: Hết Đường Chạy」"),
     (re.compile(r'["“\']?Studio Diary["”\']?', re.I), "「Nhật Ký Phim Trường」"),
@@ -127,13 +182,31 @@ class DramaTranslationAdapter(BaseTranslationAdapter):
                 results.append("")
         return results
 
+    @staticmethod
+    def _pre_clean_zh(text: str) -> str:
+        """Fix phonetic homophones and normalize Chinese drama terms before MT."""
+        cleaned = text.strip()
+        for pattern, repl in PRE_TRANSLATION_REPLACEMENTS:
+            cleaned = pattern.sub(repl, cleaned)
+        return cleaned
+
     def _polish_line(self, zh: str, vi: str) -> str:
         """Apply Chinese drama and cinema dialogue polishing."""
         if not self.use_post_processing:
             return vi
 
         cleaned_zh = zh.strip()
+        cleaned_zh = self._pre_clean_zh(zh)
         polished_vi = vi.strip()
+
+        # Check full idiom match first for 100% cinema accuracy
+        if cleaned_zh in CHINESE_DRAMA_IDIOMS:
+            if cleaned_zh == "一斤三两":
+                return "Một cân ba lạng"
+            val = CHINESE_DRAMA_IDIOMS[cleaned_zh]
+            if vi.strip() and vi.strip()[0].isupper():
+                return val[0].upper() + val[1:]
+            return val
 
         # Check exact idiom / phrase match
         for idiom_zh, idiom_vi in CHINESE_DRAMA_IDIOMS.items():
@@ -149,12 +222,21 @@ class DramaTranslationAdapter(BaseTranslationAdapter):
                             polished_vi,
                             flags=re.I,
                         )
+                elif idiom_zh in ("你这不科学", "你的不科学"):
+                    polished_vi = "Mẹ làm thế không khoa học chút nào"
                 elif idiom_zh == "好 你说的啊":
                     polished_vi = "Được, lời này do cậu nói đấy nhé"
                 elif idiom_zh == "就这话了":
                     polished_vi = "Cứ quyết định thế đi"
-                elif idiom_zh == "厉害 厉害" or idiom_zh == "厉害厉害":
+                elif idiom_zh in ("厉害 厉害", "厉害厉害"):
                     polished_vi = "Lợi hại, quá lợi hại!"
+                elif idiom_zh == "当代二十四孝":
+                    polished_vi = "Nhị thập tứ hiếu thời hiện đại"
+                elif idiom_zh == "自取其辱":
+                    polished_vi = "tự chuốc nhục vào thân"
+                elif idiom_zh == "流落街头":
+                    if "lang bạt" not in polished_vi.lower():
+                        polished_vi = re.sub(r"(người vô gia cư.*|ra đường.*)", "lang bạt đầu đường xó chợ", polished_vi, flags=re.I)
 
         # Apply regex fix rules
         for pattern, replacement in POST_TRANSLATION_FIXES:
@@ -171,6 +253,7 @@ class DramaTranslationAdapter(BaseTranslationAdapter):
             return []
 
         zh_texts = [seg.text_zh for seg in transcript_segments]
+        zh_texts = [self._pre_clean_zh(seg.text_zh) for seg in transcript_segments]
         vi_translations: List[str] = []
 
         # 1. Try Microsoft Edge Batch Translate (Free, unlimited, fast)
@@ -212,28 +295,29 @@ class DramaTranslationAdapter(BaseTranslationAdapter):
         """Translate a single text string (such as a video title) with drama contextual polish."""
         if not text or not text.strip():
             return ""
+        cleaned = self._pre_clean_zh(text.strip())
         try:
-            res = self._call_microsoft_edge([text.strip()])
+            res = self._call_microsoft_edge([cleaned])
             if res and res[0]:
-                return self._polish_line(text, res[0])
+                return self._polish_line(cleaned, res[0])
         except Exception as e:
             logger.warning(f"Single text translation failed via MS Edge: {e}; trying Google fallback...")
             try:
                 g_res = self._fallback_google.translate_segments([
-                    TranscriptSegment(index=1, start_ms=0, end_ms=1000, text_zh=text.strip())
+                    TranscriptSegment(index=1, start_ms=0, end_ms=1000, text_zh=cleaned)
                 ])
                 if g_res and g_res[0].text_vi:
-                    return self._polish_line(text, g_res[0].text_vi)
+                    return self._polish_line(cleaned, g_res[0].text_vi)
             except Exception as ge:
                 logger.error(f"Fallback translation failed: {ge}")
-        return text.strip()
+        return cleaned
 
     def translate_titles_batch(self, titles: List[str]) -> List[str]:
         """Translate a batch of video titles efficiently."""
         if not titles:
             return []
         try:
-            cleaned = [t.strip() for t in titles]
+            cleaned = [self._pre_clean_zh(t.strip()) for t in titles]
             res = self._call_microsoft_edge(cleaned)
             return [self._polish_line(zh, vi) for zh, vi in zip(titles, res)]
         except Exception as e:

@@ -43,6 +43,10 @@
 
     <!-- Header Actions -->
     <div class="header-actions">
+      <button id="btn-gemini-settings" class="btn-secondary"
+        title="Cấu hình Gemini API Key để dịch ngữ cảnh siêu chuẩn">
+        <span>🔑</span> Gemini AI
+      </button>
       <button id="btn-open-folder" class="btn-secondary" title="Mở thư mục lưu trữ video gốc">
         <span>📂</span> Mở Thư Mục Downloads
       </button>
@@ -75,33 +79,46 @@
           </div>
 
           <div class="filter-col" style="flex: 2;">
-            <label class="filter-label">Từ khóa tìm kiếm:</label>
+            <label class="filter-label">Từ khóa tìm kiếm (Tiếng Việt / Tiếng Trung):</label>
             <input type="text" id="search-keyword" class="form-input" value="短剧"
-              placeholder="Nhập từ khóa tiếng Trung hoặc Hán-Việt (vd: 短剧, 搞笑, 影视, 动作)...">
+              placeholder="Gõ Tiếng Việt hoặc Tiếng Trung (vd: 2 chú chó 8 lạng nửa cân, phim ngắn nhiều tập)...">
           </div>
 
           <div class="filter-col" style="flex: 1.5;">
             <label class="filter-label">Danh mục nội dung:</label>
             <select id="search-category" class="form-input">
               <option value="">Tất cả danh mục</option>
-              <option value="short_film" selected>Phim ngắn (短剧)</option>
-              <option value="drama">Phim bộ / Truyền hình (电视剧)</option>
-              <option value="movie_clip">Trích đoạn phim (电影片段)</option>
-              <option value="comedy">Hài hước (搞笑)</option>
-              <option value="entertainment">Giải trí (娱乐)</option>
-              <option value="romance">Tình cảm (爱情)</option>
-              <option value="action">Hành động (动作)</option>
-              <option value="viral">Thịnh hành hot (热门)</option>
+              <option value="trending">🔥 BXH Thịnh Hành HOT (Bilibili Trending)</option>
+              <option value="series">📺 Phim ngắn nhiều tập / Series (短剧全集)</option>
+              <option value="short_film" selected>🎬 Phim ngắn (短剧)</option>
+              <option value="pets">🐶 Thú cưng hài hước (萌宠搞笑)</option>
+              <option value="drama">🎞️ Phim bộ / Truyền hình (电视剧)</option>
+              <option value="movie_clip">✂️ Trích đoạn phim (电影片段)</option>
+              <option value="comedy">😂 Hài hước (搞笑)</option>
+              <option value="entertainment">🎭 Giải trí (娱乐)</option>
+              <option value="romance">💕 Tình cảm (爱情)</option>
+              <option value="action">💥 Hành động (动作)</option>
+              <option value="viral">⚡ Thịnh hành hot (热门)</option>
             </select>
           </div>
 
           <div class="filter-col" style="flex: 1.3;">
             <label class="filter-label">Sắp xếp theo:</label>
             <select id="search-order" class="form-input">
-              <option value="click" selected>Lượt xem nhiều nhất (Views)</option>
-              <option value="pubdate">Thời gian đăng mới nhất (Latest)</option>
-              <option value="scores">Tương tác cao nhất (Scores)</option>
-              <option value="totalrank">Mặc định xếp hạng (Rank)</option>
+              <option value="scores" selected>🔥 Độ HOT &amp; Tương tác cao nhất</option>
+              <option value="click">👁️ Lượt xem nhiều nhất (Views)</option>
+              <option value="pubdate">🕒 Thời gian đăng mới nhất (Latest)</option>
+              <option value="totalrank">📊 Mặc định xếp hạng (Rank)</option>
+            </select>
+          </div>
+
+          <div class="filter-col" style="flex: 1.2;">
+            <label class="filter-label">⏱️ Thời lượng:</label>
+            <select id="search-duration" class="form-input">
+              <option value="10" selected>⚡ Video ngắn &lt;= 10 phút (Short Video)</option>
+              <option value="30">🎬 Dưới 30 phút (Loại bỏ &gt; 30p)</option>
+              <option value="5">🎞️ Rất ngắn &lt;= 5 phút</option>
+              <option value="0">🌐 Tất cả thời lượng (Kể cả phim dài)</option>
             </select>
           </div>
 
@@ -120,6 +137,22 @@
               <span>🔍</span> Tìm Kiếm
             </button>
           </div>
+        </div>
+
+        <!-- Quick Hot & Series Search Chips -->
+        <div
+          style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.07);">
+          <span style="font-size: 12px; color: var(--text-dim); font-weight: 600;">⚡ Gợi ý nhanh:</span>
+          <button type="button" class="btn-sm btn-outline quick-search-chip" data-kw="热门" data-cat="trending"
+            data-order="scores">🔥 Đang HOT Bilibili</button>
+          <button type="button" class="btn-sm btn-outline quick-search-chip" data-kw="短剧全集" data-cat="series"
+            data-order="scores">📺 Phim ngắn nhiều tập</button>
+          <button type="button" class="btn-sm btn-outline quick-search-chip" data-kw="两只狗 半斤八两" data-cat="pets"
+            data-order="click">🐶 2 chú chó 8 lạng nửa cân</button>
+          <button type="button" class="btn-sm btn-outline quick-search-chip" data-kw="搞笑反转" data-cat="comedy"
+            data-order="scores">😂 Hài lật kèo triệu view</button>
+          <button type="button" class="btn-sm btn-outline quick-search-chip" data-kw="都市情感短剧" data-cat="series"
+            data-order="scores">💕 Ngôn tình nhiều tập</button>
         </div>
       </div>
 
@@ -143,6 +176,7 @@
           <div class="dubbing-option-group">
             <label for="select-search-engine">Bộ dịch:</label>
             <select id="select-search-engine" class="form-input form-input-sm" style="max-width: 220px;">
+              <option value="gemini">✨ Gemini AI (Ngữ cảnh toàn phim)</option>
               <option value="drama_ai" selected>🎬 AI Phim Kịch Tính (Khuyên dùng)</option>
               <option value="pyvideotrans">🚀 PyVideoTrans Bridge (china_video)</option>
               <option value="microsoft">🌐 Microsoft Edge (Nhanh)</option>
@@ -158,20 +192,29 @@
           </div>
 
           <div class="dubbing-option-group">
-            <label class="checkbox-label" title="Tạo hộp nền đen phía sau chữ Vietsub để che hoàn toàn chữ tiếng Trung gốc">
+            <label class="checkbox-label"
+              title="Tạo hộp nền đen phía sau chữ Vietsub để che hoàn toàn chữ tiếng Trung gốc">
               <input type="checkbox" id="cb-search-box-mask" checked>
               <span>Hộp nền che chữ gốc</span>
             </label>
           </div>
         </div>
 
-        <div class="selection-right" style="display: flex; gap: 8px;">
+        <div class="selection-right" style="display: flex; gap: 8px; flex-wrap: wrap;">
           <button id="btn-download-selected" class="btn-success" disabled title="Tải file video gốc về máy">
             <span>⬇️</span> CHỈ TẢI VỀ (<span id="btn-download-count">0</span>)
           </button>
+          <button id="btn-search-vietsub-only" class="btn-cyan" disabled
+            title="Tải về và chỉ tạo phụ đề Vietsub che chữ gốc (giữ âm thanh gốc)">
+            <span>📝</span> TẢI & CHỈ VIETSUB (<span id="btn-search-vietsub-count">0</span>)
+          </button>
+          <button id="btn-search-dub-only" class="btn-indigo" disabled
+            title="Tải về và chỉ thuyết minh AI (giọng gốc tự động hạ xuống 15%)">
+            <span>🎙️</span> TẢI & CHỈ THUYẾT MINH (<span id="btn-search-dub-count">0</span>)
+          </button>
           <button id="btn-search-batch-dubbing" class="btn-purple" disabled
-            title="Tải về và tự động tạo Vietsub + Lồng tiếng trọn gói">
-            <span>🎙️</span> VIETSUB + LỒNG TIẾNG ĐÃ CHỌN (<span id="btn-search-dubbing-count">0</span>)
+            title="Tải về và tự động tạo cả Vietsub che chữ + Thuyết minh AI giọng gốc 15%">
+            <span>🎬</span> VIETSUB + THUYẾT MINH (<span id="btn-search-dubbing-count">0</span>)
           </button>
         </div>
       </div>
@@ -245,9 +288,13 @@
           </div>
           <div class="panel-actions">
             <span id="history-summary-stats" class="stats-badge">Tổng số: 0 video</span>
-            <button id="btn-translate-titles" class="btn-sm btn-purple" title="Tự động dịch toàn bộ tiêu đề video sang tiếng Việt">🇻🇳 Dịch tiêu đề tiếng Việt</button>
+            <button id="btn-translate-titles" class="btn-sm btn-purple"
+              title="Tự động dịch toàn bộ tiêu đề video sang tiếng Việt">🇻🇳 Dịch tiêu đề tiếng Việt</button>
             <button id="btn-refresh-history" class="btn-sm btn-outline">🔄 Đồng bộ & Kiểm tra đĩa</button>
             <button id="btn-open-folder-history" class="btn-sm btn-secondary">📂 Mở thư mục tải</button>
+            <button id="btn-clear-history" class="btn-sm"
+              style="background:#7f1d1d;color:#fca5a5;border:1px solid #dc2626;"
+              title="Xoá toàn bộ lịch sử video tải về">🗑️ Xoá toàn bộ lịch sử</button>
           </div>
         </div>
 
@@ -256,6 +303,9 @@
           <div class="selection-left">
             <button id="btn-history-select-all" class="btn-sm btn-outline">✓ Chọn tất cả video</button>
             <button id="btn-history-deselect-all" class="btn-sm btn-outline">✗ Bỏ chọn</button>
+            <button id="btn-delete-selected" class="btn-sm" disabled
+              style="background:#7f1d1d;color:#fca5a5;border:1px solid #dc2626;" title="Xoá các video đã được chọn">🗑️
+              Xoá đã chọn (<span id="delete-selected-count">0</span>)</button>
             <span id="history-selection-text" class="selection-count">Đã chọn: 0 video</span>
           </div>
 
@@ -271,6 +321,7 @@
             <div class="dubbing-option-group">
               <label for="select-engine">Bộ dịch thuật:</label>
               <select id="select-engine" class="form-input form-input-sm" style="max-width: 250px;">
+                <option value="gemini">✨ Gemini AI (Ngữ cảnh toàn phim, văn nói bản địa)</option>
                 <option value="drama_ai" selected>🎬 AI Phim Kịch Tính (Khuyên dùng - Chuẩn rạp)</option>
                 <option value="pyvideotrans">🚀 PyVideoTrans Bridge (Dùng tool china_video)</option>
                 <option value="microsoft">🌐 Microsoft Edge (Miễn phí, chuẩn xác)</option>
@@ -286,16 +337,26 @@
             </div>
 
             <div class="dubbing-option-group">
-              <label class="checkbox-label" title="Tạo hộp nền đen phía sau chữ Vietsub để che hoàn toàn chữ tiếng Trung gốc">
+              <label class="checkbox-label"
+                title="Tạo hộp nền đen phía sau chữ Vietsub để che hoàn toàn chữ tiếng Trung gốc">
                 <input type="checkbox" id="cb-box-mask" checked>
                 <span>Hộp nền che chữ gốc</span>
               </label>
             </div>
           </div>
 
-          <div class="selection-right">
-            <button id="btn-batch-dubbing" class="btn-purple" disabled>
-              <span>🎙️</span> VIETSUB + LỒNG TIẾNG ĐÃ CHỌN (<span id="btn-dubbing-count">0</span>)
+          <div class="selection-right" style="display: flex; gap: 8px; flex-wrap: wrap;">
+            <button id="btn-batch-vietsub-only" class="btn-cyan" disabled
+              title="Chỉ tạo phụ đề tiếng Việt che chữ Trung Quốc, giữ nguyên âm thanh gốc">
+              <span>📝</span> CHỈ VIETSUB (<span id="btn-vietsub-only-count">0</span>)
+            </button>
+            <button id="btn-batch-dub-only" class="btn-indigo" disabled
+              title="Chỉ lồng tiếng AI tiếng Việt, âm lượng giọng gốc tự động hạ xuống 15%">
+              <span>🎙️</span> CHỈ THUYẾT MINH (<span id="btn-dub-only-count">0</span>)
+            </button>
+            <button id="btn-batch-dubbing" class="btn-purple" disabled
+              title="Trọn gói cả Vietsub có nền che chữ và Thuyết minh AI giọng gốc 15%">
+              <span>🎬</span> VIETSUB + THUYẾT MINH (<span id="btn-dubbing-count">0</span>)
             </button>
           </div>
         </div>
@@ -371,10 +432,11 @@
               <tr>
                 <th style="width: 40px;">#</th>
                 <th>Tiêu đề video</th>
-                <th style="width: 130px;">Giọng đọc</th>
-                <th style="width: 130px;">Bộ dịch</th>
-                <th style="width: 250px;">Tiến trình xử lý</th>
-                <th style="width: 130px;">Trạng thái</th>
+                <th style="width: 130px;">Chế độ</th>
+                <th style="width: 120px;">Giọng đọc</th>
+                <th style="width: 120px;">Bộ dịch</th>
+                <th style="width: 240px;">Tiến trình xử lý</th>
+                <th style="width: 120px;">Trạng thái</th>
                 <th style="width: 190px;">Kết quả & Thao tác</th>
               </tr>
             </thead>
@@ -414,6 +476,98 @@
   </div>
 
   </main>
+
+  <!-- Delete Confirmation Modal -->
+  <div id="delete-modal" class="modal-overlay" style="display: none;">
+    <div class="modal-container" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3 id="delete-modal-title" class="modal-title" style="color: var(--accent-rose);">🗑️ Xác nhận xoá</h3>
+        <button id="btn-close-delete-modal" class="modal-close">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px;">
+        <p id="delete-modal-message" style="margin-bottom: 16px; font-size: 14px; line-height: 1.5; color: #fff;">
+          Bạn có chắc chắn muốn xoá video này khỏi hệ thống?
+        </p>
+        <div
+          style="background: rgba(225, 29, 72, 0.1); border: 1px solid rgba(225, 29, 72, 0.25); border-radius: 6px; padding: 12px; margin-bottom: 16px;">
+          <label class="checkbox-label"
+            style="display: flex; align-items: center; gap: 8px; cursor: pointer; color: #fca5a5; font-size: 13px;">
+            <input type="checkbox" id="cb-delete-disk-files" checked>
+            <span><strong>Xoá vĩnh viễn tệp trên ổ đĩa</strong> (MP4 gốc, MP4 Vietsub, SRT) để giải phóng dung
+              lượng</span>
+          </label>
+        </div>
+        <p style="font-size: 12px; color: var(--text-dim); margin: 0;">
+          * Nếu bỏ chọn, hệ thống chỉ xoá bản ghi khỏi danh sách quản lý, tệp tin trên máy tính vẫn được giữ nguyên.
+        </p>
+      </div>
+      <div class="modal-footer"
+        style="padding: 12px 20px; display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--border-color);">
+        <button id="btn-cancel-delete" class="btn-sm btn-outline">Huỷ bỏ</button>
+        <button id="btn-confirm-delete" class="btn-sm"
+          style="background:#e11d48;color:#fff;border:none;padding:6px 16px;font-weight:600;cursor:pointer;">Xác nhận
+          Xoá</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Gemini AI Settings Modal -->
+  <div id="gemini-modal" class="modal-overlay" style="display: none;">
+    <div class="modal-container" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 class="modal-title">✨ Cấu hình Google Gemini AI (Dịch ngữ cảnh &amp; Văn nói)</h3>
+        <button id="btn-close-gemini-modal" class="modal-close">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px; display: flex; flex-direction: column; gap: 14px;">
+        <div style="font-size: 13px; color: var(--text-dim); line-height: 1.5;">
+          Lấy API Key miễn phí bằng tài khoản Google của anh tại
+          <a href="https://aistudio.google.com/apikey" target="_blank"
+            style="color: #60a5fa; text-decoration: underline;">Google AI Studio</a>
+          để dịch cả tập phim theo mạch truyện, giữ chuẩn xưng hô và văn nói bản địa.
+        </div>
+
+        <div>
+          <label for="input-gemini-key" style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">
+            Gemini API Key: <span id="gemini-key-status"
+              style="font-weight: 500; font-size: 12px; color: var(--text-dim);"></span>
+          </label>
+          <input id="input-gemini-key" type="password" class="form-input" placeholder="Dán AIza... vào đây"
+            autocomplete="off">
+        </div>
+
+        <div>
+          <label for="select-gemini-model"
+            style="display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px;">Model Gemini:</label>
+          <select id="select-gemini-model" class="form-input">
+            <option value="gemini-flash-latest" selected>Gemini Flash Latest (Free Tier ổn định nhất, khuyên dùng)
+            </option>
+            <option value="gemini-flash-lite-latest">Gemini Flash Lite Latest (Siêu nhanh, hạn mức cao)</option>
+            <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash Lite (Dự phòng)</option>
+            <option value="gemini-3.8-flash">Gemini 3.8 Flash (Cần bật Billing nếu báo 429)</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="checkbox-label"
+            style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px;">
+            <input type="checkbox" id="cb-gemini-tts-style" checked>
+            <span><strong>Tối ưu văn nói tự nhiên cho lồng tiếng</strong> (thêm nhịp nghỉ, khẩu ngữ Việt Nam)</span>
+          </label>
+        </div>
+
+        <div id="gemini-test-result" style="display: none; font-size: 12px; padding: 10px; border-radius: 6px;"></div>
+      </div>
+      <div class="modal-footer"
+        style="padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border-color);">
+        <button id="btn-test-gemini" class="btn-sm btn-outline">⚡ Kiểm tra Key</button>
+        <div style="display: flex; gap: 8px;">
+          <button id="btn-cancel-gemini" class="btn-sm btn-outline">Đóng</button>
+          <button id="btn-save-gemini" class="btn-sm btn-primary" style="padding: 6px 16px; font-weight: 600;">💾 Lưu
+            cấu hình</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <script src="/static/app.js"></script>
 </body>

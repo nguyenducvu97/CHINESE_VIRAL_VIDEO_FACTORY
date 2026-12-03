@@ -35,6 +35,10 @@ document.addEventListener("DOMContentLoaded", () => {
   const selectionStatusText = document.getElementById("selection-status-text");
   const btnDownloadSelected = document.getElementById("btn-download-selected");
   const btnDownloadCount = document.getElementById("btn-download-count");
+  const btnSearchVietsubOnly = document.getElementById("btn-search-vietsub-only");
+  const btnSearchVietsubCount = document.getElementById("btn-search-vietsub-count");
+  const btnSearchDubOnly = document.getElementById("btn-search-dub-only");
+  const btnSearchDubCount = document.getElementById("btn-search-dub-count");
   const selectSearchVoice = document.getElementById("select-search-voice");
   const selectSearchEngine = document.getElementById("select-search-engine");
   const cbSearchHardsub = document.getElementById("cb-search-hardsub");
@@ -69,8 +73,15 @@ document.addEventListener("DOMContentLoaded", () => {
   const selectEngine = document.getElementById("select-engine");
   const cbHardsub = document.getElementById("cb-hardsub");
   const cbBoxMask = document.getElementById("cb-box-mask");
+  const btnBatchVietsubOnly = document.getElementById("btn-batch-vietsub-only");
+  const btnVietsubOnlyCount = document.getElementById("btn-vietsub-only-count");
+  const btnBatchDubOnly = document.getElementById("btn-batch-dub-only");
+  const btnDubOnlyCount = document.getElementById("btn-dub-only-count");
   const btnBatchDubbing = document.getElementById("btn-batch-dubbing");
   const btnDubbingCount = document.getElementById("btn-dubbing-count");
+  const btnDeleteSelected = document.getElementById("btn-delete-selected");
+  const deleteSelectedCount = document.getElementById("delete-selected-count");
+  const btnClearHistory = document.getElementById("btn-clear-history");
 
   // Tab 4 (Dubbing Queue & Progress)
   const dubbingTableBody = document.getElementById("dubbing-table-body");
@@ -88,6 +99,15 @@ document.addEventListener("DOMContentLoaded", () => {
   const modalDownloadSrt = document.getElementById("modal-download-srt");
   const modalDownloadVideo = document.getElementById("modal-download-video");
   const btnCloseModal = document.getElementById("btn-close-modal");
+
+  // Delete Confirmation Modal
+  const deleteModal = document.getElementById("delete-modal");
+  const deleteModalTitle = document.getElementById("delete-modal-title");
+  const deleteModalMessage = document.getElementById("delete-modal-message");
+  const cbDeleteDiskFiles = document.getElementById("cb-delete-disk-files");
+  const btnConfirmDelete = document.getElementById("btn-confirm-delete");
+  const btnCancelDelete = document.getElementById("btn-cancel-delete");
+  const btnCloseDeleteModal = document.getElementById("btn-close-delete-modal");
 
   const noticeBanner = document.getElementById("notice-banner");
 
@@ -205,6 +225,9 @@ document.addEventListener("DOMContentLoaded", () => {
     const category = categorySelect.value;
     const order = orderSelect.value;
     const limit = parseInt(limitSelect.value, 10);
+    const durationSelect = document.getElementById("search-duration");
+    const maxDurationVal = durationSelect ? parseInt(durationSelect.value, 10) : 10;
+    const maxDurationMinutes = maxDurationVal > 0 ? maxDurationVal : null;
 
     searchLoading.style.display = "block";
     searchEmpty.style.display = "none";
@@ -223,6 +246,7 @@ document.addEventListener("DOMContentLoaded", () => {
           order: order,
           page_size: limit,
           dry_run: false,
+          max_duration_minutes: maxDurationMinutes,
         }),
       });
 
@@ -249,8 +273,15 @@ document.addEventListener("DOMContentLoaded", () => {
       renderVideoCards(state.searchResults);
       updateSelectionSummary();
 
-      if (data.duplicates_filtered > 0) {
-        showNotice(`Đã tự động loại bỏ ${data.duplicates_filtered} video đã tải thành công khỏi danh sách hiển thị.`, "info", 5000);
+      if (data.duplicates_filtered > 0 || (data.resolved_query && data.resolved_query !== keyword)) {
+        const parts = [];
+        if (data.resolved_query && data.resolved_query !== keyword) {
+          parts.push(`🔎 Tự động dịch từ khóa sang tiếng Trung: "${data.resolved_query}"`);
+        }
+        if (data.duplicates_filtered > 0) {
+          parts.push(`🚫 Đã ẩn ${data.duplicates_filtered} video đã tải / đã Vietsub`);
+        }
+        showNotice(parts.join("  •  "), "info", 5500);
       }
     } catch (e) {
       searchLoading.style.display = "none";
@@ -261,6 +292,15 @@ document.addEventListener("DOMContentLoaded", () => {
   btnRunSearch.addEventListener("click", runSearch);
   keywordInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") runSearch();
+  });
+
+  document.querySelectorAll(".quick-search-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      if (chip.dataset.kw !== undefined) keywordInput.value = chip.dataset.kw;
+      if (chip.dataset.cat !== undefined) categorySelect.value = chip.dataset.cat;
+      if (chip.dataset.order !== undefined) orderSelect.value = chip.dataset.order;
+      runSearch();
+    });
   });
 
   function renderVideoCards(videos) {
@@ -305,6 +345,7 @@ document.addEventListener("DOMContentLoaded", () => {
           <img src="${coverUrl}" alt="${v.title}" class="card-thumb" loading="lazy" onerror="this.src='https://images.unsplash.com/photo-1536240478700-b869070f9279?w=600'">
           ${isDownloaded ? "" : `<input type="checkbox" class="card-select-checkbox" data-key="${v.dedup_key}">`}
           ${durationStr ? `<span class="card-duration-badge">${durationStr}</span>` : ""}
+          ${v.is_series ? `<span class="card-duration-badge" style="left:8px;right:auto;background:rgba(124,58,237,0.92);">📺 Nhiều tập</span>` : ""}
           <span class="card-platform-badge">${v.source_platform}</span>
         </div>
 
@@ -369,8 +410,13 @@ document.addEventListener("DOMContentLoaded", () => {
 
     selectionStatusText.textContent = `Đã chọn: ${selectedCount} video | Sẵn sàng: ${totalSelectable} video`;
     btnDownloadCount.textContent = selectedCount;
+    if (btnSearchVietsubCount) btnSearchVietsubCount.textContent = selectedCount;
+    if (btnSearchDubCount) btnSearchDubCount.textContent = selectedCount;
     if (btnSearchDubbingCount) btnSearchDubbingCount.textContent = selectedCount;
+
     btnDownloadSelected.disabled = selectedCount === 0;
+    if (btnSearchVietsubOnly) btnSearchVietsubOnly.disabled = selectedCount === 0;
+    if (btnSearchDubOnly) btnSearchDubOnly.disabled = selectedCount === 0;
     if (btnSearchBatchDubbing) btnSearchBatchDubbing.disabled = selectedCount === 0;
   }
 
@@ -408,6 +454,7 @@ document.addEventListener("DOMContentLoaded", () => {
       items: selectedItems.map((v) => ({
         dedup_key: v.dedup_key,
         title: v.title,
+        translated_title: v.translated_title || "",
         platform: v.source_platform,
         item_id: v.source_item_id,
       })),
@@ -439,8 +486,8 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Tải & Tự Động Vietsub + Lồng Tiếng (Search Tab)
-  async function triggerSearchDubbing(itemsToDub) {
+  // Tải & Tự Động Vietsub / Thuyết Minh (Search Tab)
+  async function triggerSearchDubbing(itemsToDub, dubMode = "both") {
     if (!itemsToDub || itemsToDub.length === 0) return;
 
     const voiceId = selectSearchVoice ? selectSearchVoice.value : "vi-VN-HoaiMyNeural";
@@ -448,21 +495,25 @@ document.addEventListener("DOMContentLoaded", () => {
     const hardsub = cbSearchHardsub ? cbSearchHardsub.checked : true;
     const subBgBox = cbSearchBoxMask ? cbSearchBoxMask.checked : true;
 
-    if (btnSearchBatchDubbing) {
-      btnSearchBatchDubbing.disabled = true;
-      btnSearchBatchDubbing.innerHTML = `<span>⏳</span> Đang khởi chạy...`;
-    }
+    const modeLabels = {
+      vietsub_only: "Chỉ Vietsub",
+      dub_only: "Chỉ Thuyết minh",
+      both: "Vietsub + Thuyết minh",
+    };
+    const modeName = modeLabels[dubMode] || "Vietsub + Thuyết minh";
 
     const enqueuePayload = {
       items: itemsToDub.map((v) => ({
         dedup_key: v.dedup_key,
         title: v.title,
+        translated_title: v.translated_title || "",
         platform: v.source_platform,
         item_id: v.source_item_id,
       })),
       auto_dub: true,
       voice_id: voiceId,
       translation_engine: engineId,
+      dub_mode: dubMode,
       hardsub: hardsub,
       sub_bg_box: subBgBox,
     };
@@ -476,7 +527,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
       const res = await resp.json();
       if (resp.ok) {
-        showNotice(`🎙️ Đã khởi chạy Tải & Vietsub + Lồng tiếng cho ${res.enqueued + res.skipped} video!`, "success", 5000);
+        showNotice(`🚀 Đã khởi chạy Tải & [${modeName}] cho ${res.enqueued + res.skipped} video!`, "success", 5000);
         state.selectedKeys.clear();
         updateSelectionSummary();
 
@@ -489,18 +540,27 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     } catch (e) {
       showNotice(`Lỗi mạng: ${e.message}`, "error");
-    } finally {
-      if (btnSearchBatchDubbing) {
-        btnSearchBatchDubbing.disabled = false;
-        btnSearchBatchDubbing.innerHTML = `<span>🎙️</span> VIETSUB + LỒNG TIẾNG ĐÃ CHỌN (<span id="btn-search-dubbing-count">${state.selectedKeys.size}</span>)`;
-      }
     }
+  }
+
+  if (btnSearchVietsubOnly) {
+    btnSearchVietsubOnly.addEventListener("click", () => {
+      const selectedItems = state.searchResults.filter((v) => state.selectedKeys.has(v.dedup_key));
+      triggerSearchDubbing(selectedItems, "vietsub_only");
+    });
+  }
+
+  if (btnSearchDubOnly) {
+    btnSearchDubOnly.addEventListener("click", () => {
+      const selectedItems = state.searchResults.filter((v) => state.selectedKeys.has(v.dedup_key));
+      triggerSearchDubbing(selectedItems, "dub_only");
+    });
   }
 
   if (btnSearchBatchDubbing) {
     btnSearchBatchDubbing.addEventListener("click", () => {
       const selectedItems = state.searchResults.filter((v) => state.selectedKeys.has(v.dedup_key));
-      triggerSearchDubbing(selectedItems);
+      triggerSearchDubbing(selectedItems, "both");
     });
   }
 
@@ -626,8 +686,15 @@ document.addEventListener("DOMContentLoaded", () => {
   function updateHistorySelectionSummary() {
     const count = state.selectedHistoryKeys.size;
     historySelectionText.textContent = `Đã chọn: ${count} video`;
-    btnDubbingCount.textContent = count;
-    btnBatchDubbing.disabled = count === 0;
+    if (btnVietsubOnlyCount) btnVietsubOnlyCount.textContent = count;
+    if (btnDubOnlyCount) btnDubOnlyCount.textContent = count;
+    if (btnDubbingCount) btnDubbingCount.textContent = count;
+    if (deleteSelectedCount) deleteSelectedCount.textContent = count;
+
+    if (btnBatchVietsubOnly) btnBatchVietsubOnly.disabled = count === 0;
+    if (btnBatchDubOnly) btnBatchDubOnly.disabled = count === 0;
+    if (btnBatchDubbing) btnBatchDubbing.disabled = count === 0;
+    if (btnDeleteSelected) btnDeleteSelected.disabled = count === 0;
 
     // Sync header checkbox
     const totalSelectable = state.historyItems.filter((i) => i.file_exists_on_disk).length;
@@ -669,23 +736,36 @@ document.addEventListener("DOMContentLoaded", () => {
       }
 
       // Action Buttons
+      const displayTitle = item.translated_title || item.original_title;
+      const deleteBtn = item.process_status === "PROCESSING"
+        ? ''
+        : `<button class="btn-sm btn-delete-single" data-key="${item.dedup_key}" data-title="${encodeURIComponent(displayTitle)}" style="background:#450a0a;color:#f87171;border:1px solid #b91c1c;padding:4px 8px;font-size:11px;" title="Xoá video này khỏi danh sách và ổ đĩa">🗑️ Xoá</button>`;
+
       let actionBtns = ``;
       if (item.process_status === "COMPLETED" && item.dubbed_video_path) {
         const videoBasename = item.dubbed_video_path.split(/[\\/]/).pop();
         const srtBasename = item.vietsub_srt_path ? item.vietsub_srt_path.split(/[\\/]/).pop() : null;
-        const displayTitle = item.translated_title || item.original_title;
         actionBtns = `
           <button class="btn-sm btn-purple btn-preview" data-title="${encodeURIComponent(displayTitle)}" data-video="${videoBasename}" data-srt="${srtBasename || ''}">🎬 Xem video</button>
           ${srtBasename ? `<a href="/api/dubbing/file/${encodeURIComponent(srtBasename)}" download class="btn-sm btn-outline" style="text-decoration:none;">📄 SRT</a>` : ""}
+          <div style="display:inline-flex;gap:3px;margin-left:4px;" title="Chạy lại với chế độ khác">
+            <button class="btn-sm btn-outline btn-row-action" data-mode="vietsub_only" data-key="${item.dedup_key}" title="Chạy lại: Chỉ Vietsub" style="padding:2px 6px;font-size:11px;">📝</button>
+            <button class="btn-sm btn-outline btn-row-action" data-mode="dub_only" data-key="${item.dedup_key}" title="Chạy lại: Chỉ Thuyết minh" style="padding:2px 6px;font-size:11px;">🎙️</button>
+            <button class="btn-sm btn-outline btn-row-action" data-mode="both" data-key="${item.dedup_key}" title="Chạy lại: Cả hai" style="padding:2px 6px;font-size:11px;">🎬</button>
+          </div>
+          ${deleteBtn}
         `;
       } else if (item.file_exists_on_disk && item.process_status !== "PROCESSING" && item.process_status !== "QUEUED") {
         actionBtns = `
-          <button class="btn-sm btn-outline btn-single-dub" data-key="${item.dedup_key}">🎙️ Vietsub + Lồng tiếng</button>
+          <button class="btn-sm btn-cyan btn-row-action" data-mode="vietsub_only" data-key="${item.dedup_key}" title="Chỉ tạo phụ đề Vietsub che chữ (giữ âm thanh gốc)" style="padding:4px 8px;font-size:11px;">📝 Vietsub</button>
+          <button class="btn-sm btn-indigo btn-row-action" data-mode="dub_only" data-key="${item.dedup_key}" title="Chỉ thuyết minh AI (giọng gốc tự động hạ xuống 15%)" style="padding:4px 8px;font-size:11px;">🎙️ Thuyết minh</button>
+          <button class="btn-sm btn-purple btn-row-action" data-mode="both" data-key="${item.dedup_key}" title="Trọn gói cả Vietsub che chữ + Thuyết minh AI" style="padding:4px 8px;font-size:11px;">🎬 Cả hai</button>
+          ${deleteBtn}
         `;
       } else if (item.process_status === "PROCESSING" || item.process_status === "QUEUED") {
-        actionBtns = `<span style="font-size:12px;color:#c084fc;">Đang xử lý...</span>`;
+        actionBtns = `<span style="font-size:12px;color:#c084fc;">⏳ Đang xử lý...</span>`;
       } else {
-        actionBtns = `<span style="font-size:12px;color:var(--text-dim);">--</span>`;
+        actionBtns = `${deleteBtn}`;
       }
 
       row.innerHTML = `
@@ -705,7 +785,7 @@ document.addEventListener("DOMContentLoaded", () => {
         <td>${diskStatus}</td>
         <td>${dubStatusBadge}</td>
         <td>
-          <div style="display:flex;gap:6px;align-items:center;">
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
             ${actionBtns}
           </div>
         </td>
@@ -724,13 +804,14 @@ document.addEventListener("DOMContentLoaded", () => {
         });
       }
 
-      // Single dub trigger
-      const btnSingleDub = row.querySelector(".btn-single-dub");
-      if (btnSingleDub) {
-        btnSingleDub.addEventListener("click", () => {
-          triggerDubbingBatch([item.dedup_key]);
+      // Single row action triggers
+      row.querySelectorAll(".btn-row-action").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const mode = btn.dataset.mode || "both";
+          const key = btn.dataset.key;
+          triggerDubbingBatch([key], mode);
         });
-      }
+      });
 
       // Preview Video modal trigger
       const btnPreview = row.querySelector(".btn-preview");
@@ -740,6 +821,20 @@ document.addEventListener("DOMContentLoaded", () => {
           const videoName = btnPreview.dataset.video;
           const srtName = btnPreview.dataset.srt;
           openVideoPlayerModal(title, videoName, srtName);
+        });
+      }
+
+      // Single Video Delete trigger
+      const btnDeleteSingle = row.querySelector(".btn-delete-single");
+      if (btnDeleteSingle) {
+        btnDeleteSingle.addEventListener("click", () => {
+          const key = btnDeleteSingle.dataset.key;
+          const title = decodeURIComponent(btnDeleteSingle.dataset.title);
+          openDeleteModal({
+            type: "single",
+            keys: [key],
+            title: title,
+          });
         });
       }
 
@@ -763,6 +858,27 @@ document.addEventListener("DOMContentLoaded", () => {
     document.querySelectorAll(".history-select-cb").forEach((cb) => (cb.checked = false));
     updateHistorySelectionSummary();
   });
+
+  // Batch Delete Selected videos
+  if (btnDeleteSelected) {
+    btnDeleteSelected.addEventListener("click", () => {
+      if (state.selectedHistoryKeys.size === 0) return;
+      openDeleteModal({
+        type: "batch",
+        keys: Array.from(state.selectedHistoryKeys),
+        count: state.selectedHistoryKeys.size,
+      });
+    });
+  }
+
+  // Clear All History
+  if (btnClearHistory) {
+    btnClearHistory.addEventListener("click", () => {
+      openDeleteModal({
+        type: "all",
+      });
+    });
+  }
 
   thHistorySelectAll.addEventListener("change", (e) => {
     if (e.target.checked) {
@@ -794,7 +910,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   // Trigger batch dubbing
-  async function triggerDubbingBatch(dedupKeys) {
+  async function triggerDubbingBatch(dedupKeys, dubMode = "both") {
     if (!dedupKeys || dedupKeys.length === 0) return;
 
     const voiceId = selectVoice ? selectVoice.value : "vi-VN-HoaiMyNeural";
@@ -802,8 +918,12 @@ document.addEventListener("DOMContentLoaded", () => {
     const hardsub = cbHardsub ? cbHardsub.checked : true;
     const subBgBox = cbBoxMask ? cbBoxMask.checked : true;
 
-    btnBatchDubbing.disabled = true;
-    btnBatchDubbing.textContent = "⏳ Đang khởi chạy Vietsub & Lồng tiếng...";
+    const modeLabels = {
+      vietsub_only: "Chỉ Vietsub",
+      dub_only: "Chỉ Thuyết minh",
+      both: "Vietsub + Thuyết minh",
+    };
+    const modeName = modeLabels[dubMode] || "Vietsub + Thuyết minh";
 
     try {
       const resp = await fetch("/api/dubbing/enqueue", {
@@ -813,15 +933,16 @@ document.addEventListener("DOMContentLoaded", () => {
           dedup_keys: dedupKeys,
           voice_id: voiceId,
           translation_engine: engineId,
+          dub_mode: dubMode,
           hardsub: hardsub,
           sub_bg_box: subBgBox,
-          ducking_volume: 0.20,
+          ducking_volume: 0.15,
         }),
       });
 
       const res = await resp.json();
       if (resp.ok) {
-        showNotice(`🎙️ Đã đưa ${res.enqueued_count} video vào hàng đợi Vietsub & Lồng tiếng AI!`, "success", 4000);
+        showNotice(`🚀 Đã đưa ${res.enqueued_count} video vào hàng đợi [${modeName}]!`, "success", 4000);
         state.selectedHistoryKeys.clear();
         updateHistorySelectionSummary();
 
@@ -833,15 +954,26 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     } catch (e) {
       showNotice(`Lỗi mạng: ${e.message}`, "error");
-    } finally {
-      btnBatchDubbing.disabled = false;
-      btnBatchDubbing.innerHTML = `<span>🎙️</span> VIETSUB + LỒNG TIẾNG ĐÃ CHỌN (<span id="btn-dubbing-count">${state.selectedHistoryKeys.size}</span>)`;
     }
   }
 
-  btnBatchDubbing.addEventListener("click", () => {
-    triggerDubbingBatch(Array.from(state.selectedHistoryKeys));
-  });
+  if (btnBatchVietsubOnly) {
+    btnBatchVietsubOnly.addEventListener("click", () => {
+      triggerDubbingBatch(Array.from(state.selectedHistoryKeys), "vietsub_only");
+    });
+  }
+
+  if (btnBatchDubOnly) {
+    btnBatchDubOnly.addEventListener("click", () => {
+      triggerDubbingBatch(Array.from(state.selectedHistoryKeys), "dub_only");
+    });
+  }
+
+  if (btnBatchDubbing) {
+    btnBatchDubbing.addEventListener("click", () => {
+      triggerDubbingBatch(Array.from(state.selectedHistoryKeys), "both");
+    });
+  }
 
   // =========================================================
   // TAB 4: VIETSUB & DUBBING QUEUE MONITORING
@@ -878,13 +1010,26 @@ document.addEventListener("DOMContentLoaded", () => {
       const voiceLabel = t.voice_id.includes("Nam") ? "Nam Minh (Nam)" : "Hoài My (Nữ)";
       const stepName = getStepDisplayName(t.step);
 
-      const engineBadge = (t.translation_engine === "pyvideotrans")
-        ? `<span class="status-tag" style="background:#0f172a;color:#38bdf8;border:1px solid #0284c7;">🚀 PyVideoTrans</span>`
-        : (t.translation_engine === "microsoft")
-          ? `<span class="status-tag" style="background:#042f2e;color:#2dd4bf;border:1px solid #0f766e;">🌐 MS Edge</span>`
-          : (t.translation_engine === "google")
-            ? `<span class="status-tag" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;">📄 Google</span>`
-            : `<span class="status-tag" style="background:#311042;color:#f472b6;border:1px solid #db2777;">🎬 AI Phim</span>`;
+      let modeBadge = `<span class="status-tag" style="background:#3b0764;color:#c084fc;border:1px solid #7e22ce;">🎬 Cả hai</span>`;
+      if (t.dub_mode === "vietsub_only") {
+        modeBadge = `<span class="status-tag" style="background:#064e3b;color:#34d399;border:1px solid #059669;">📝 Chỉ Vietsub</span>`;
+      } else if (t.dub_mode === "dub_only") {
+        modeBadge = `<span class="status-tag" style="background:#1e1b4b;color:#818cf8;border:1px solid #4338ca;">🎙️ Thuyết minh</span>`;
+      }
+
+      const voiceDisplay = t.dub_mode === "vietsub_only"
+        ? `<span class="status-tag" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;">Gốc (100%)</span>`
+        : `<span class="status-tag" style="background:#1e1b4b;color:#c084fc;border:1px solid #4338ca;">${voiceLabel}</span>`;
+
+      const engineBadge = (t.translation_engine === "gemini")
+        ? `<span class="status-tag" style="background:#172554;color:#60a5fa;border:1px solid #2563eb;">✨ Gemini AI</span>`
+        : (t.translation_engine === "pyvideotrans")
+          ? `<span class="status-tag" style="background:#0f172a;color:#38bdf8;border:1px solid #0284c7;">🚀 PyVideoTrans</span>`
+          : (t.translation_engine === "microsoft")
+            ? `<span class="status-tag" style="background:#042f2e;color:#2dd4bf;border:1px solid #0f766e;">🌐 MS Edge</span>`
+            : (t.translation_engine === "google")
+              ? `<span class="status-tag" style="background:#1e293b;color:#94a3b8;border:1px solid #475569;">📄 Google</span>`
+              : `<span class="status-tag" style="background:#311042;color:#f472b6;border:1px solid #db2777;">🎬 AI Phim</span>`;
 
       let statusBadge = `<span class="status-tag processing">Đang chờ</span>`;
       if (t.status === "PROCESSING") {
@@ -900,8 +1045,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (t.status === "COMPLETED" && t.dubbed_video_path) {
         const videoBasename = t.dubbed_video_path.split(/[\\/]/).pop();
         const srtBasename = t.srt_path ? t.srt_path.split(/[\\/]/).pop() : null;
+        const displayTitle = t.translated_title || t.title;
         resultCol = `
-          <button class="btn-sm btn-purple btn-preview" data-title="${encodeURIComponent(t.title)}" data-video="${videoBasename}" data-srt="${srtBasename || ''}">🎬 Xem video</button>
+          <button class="btn-sm btn-purple btn-preview" data-title="${encodeURIComponent(displayTitle)}" data-video="${videoBasename}" data-srt="${srtBasename || ''}">🎬 Xem video</button>
           ${srtBasename ? `<a href="/api/dubbing/file/${encodeURIComponent(srtBasename)}" download class="btn-sm btn-outline" style="text-decoration:none;">📄 SRT</a>` : ""}
         `;
       } else if (t.status === "FAILED") {
@@ -922,7 +1068,8 @@ document.addEventListener("DOMContentLoaded", () => {
           ${t.translated_title ? `<div style="font-size:11px;color:var(--text-dim);">🇨🇳 ${t.title}</div>` : ''}
           <div style="font-size:11px;color:var(--text-dim);font-family:var(--font-mono);">${t.dedup_key}</div>
         </td>
-        <td><span class="status-tag" style="background:#1e1b4b;color:#c084fc;border:1px solid #4338ca;">${voiceLabel}</span></td>
+        <td>${modeBadge}</td>
+        <td>${voiceDisplay}</td>
         <td>${engineBadge}</td>
         <td>
           <div class="progress-container">
@@ -959,14 +1106,15 @@ document.addEventListener("DOMContentLoaded", () => {
           const key = btnRetryDub.dataset.key;
           const engine = selectEngine ? selectEngine.value : "drama_ai";
           const subBgBox = cbBoxMask ? cbBoxMask.checked : true;
+          const mode = t.dub_mode || "both";
           try {
-            const resp = await fetch(`/api/dubbing/retry/${encodeURIComponent(key)}?translation_engine=${encodeURIComponent(engine)}&sub_bg_box=${subBgBox}`, { method: "POST" });
+            const resp = await fetch(`/api/dubbing/retry/${encodeURIComponent(key)}?translation_engine=${encodeURIComponent(engine)}&dub_mode=${mode}&sub_bg_box=${subBgBox}`, { method: "POST" });
             if (resp.ok) {
-              showNotice("🔄 Đang thử lại Vietsub + Lồng tiếng...", "info");
+              showNotice("🔄 Đang thử lại tiến trình...", "info");
               fetchDubbingQueue();
             } else {
               const err = await resp.json();
-              showNotice(`Lỗi: ${err.detail}`, "error");
+              showNotice(`Lỗi: ${err.detail || 'Không thể thử lại'}`, "error");
             }
           } catch (e) {
             showNotice(`Lỗi mạng: ${e.message}`, "error");
@@ -1017,7 +1165,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function closeVideoPlayerModal() {
     playerVideo.pause();
-    playerVideo.src = "";
+    playerVideo.removeAttribute("src");
+    playerVideo.load();
     videoModal.style.display = "none";
   }
 
@@ -1032,8 +1181,258 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // =========================================================
+  // MODAL CONFIRM DELETE VIDEO & HISTORY
+  // =========================================================
+  let currentDeleteConfig = null;
+
+  function openDeleteModal(config) {
+    currentDeleteConfig = config;
+    if (cbDeleteDiskFiles) cbDeleteDiskFiles.checked = true;
+
+    if (config.type === "single") {
+      deleteModalTitle.textContent = "🗑️ Xoá video";
+      deleteModalMessage.innerHTML = `Bạn có chắc chắn muốn xoá video <strong>"${config.title}"</strong>?`;
+    } else if (config.type === "batch") {
+      deleteModalTitle.textContent = "🗑️ Xoá các video đã chọn";
+      deleteModalMessage.innerHTML = `Bạn có chắc chắn muốn xoá <strong>${config.count} video</strong> đã được chọn?`;
+    } else if (config.type === "all") {
+      deleteModalTitle.textContent = "⚠️ CẢNH BÁO: Xoá toàn bộ lịch sử";
+      deleteModalMessage.innerHTML = `Bạn có chắc chắn muốn <strong>xoá toàn bộ lịch sử video</strong> trong hệ thống?`;
+    }
+
+    if (deleteModal) deleteModal.style.display = "flex";
+  }
+
+  function closeDeleteModal() {
+    if (deleteModal) deleteModal.style.display = "none";
+    currentDeleteConfig = null;
+  }
+
+  if (btnCloseDeleteModal) btnCloseDeleteModal.addEventListener("click", closeDeleteModal);
+  if (btnCancelDelete) btnCancelDelete.addEventListener("click", closeDeleteModal);
+  if (deleteModal) {
+    deleteModal.addEventListener("click", (e) => {
+      if (e.target === deleteModal) closeDeleteModal();
+    });
+  }
+
+  if (btnConfirmDelete) {
+    btnConfirmDelete.addEventListener("click", async () => {
+      if (!currentDeleteConfig) return;
+      const deleteFiles = cbDeleteDiskFiles ? cbDeleteDiskFiles.checked : true;
+      btnConfirmDelete.disabled = true;
+      btnConfirmDelete.textContent = "Đang xoá...";
+
+      try {
+        if (currentDeleteConfig.type === "all") {
+          const resp = await fetch("/api/catalog/clear-history", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ delete_files: deleteFiles }),
+          });
+          const res = await resp.json();
+          if (resp.ok) {
+            showNotice(`🗑️ Đã xoá toàn bộ ${res.cleared_count} video trong lịch sử! (Đã xoá ${res.files_deleted ? res.files_deleted.length : 0} tệp đĩa)`, "success", 4000);
+            state.selectedHistoryKeys.clear();
+            closeDeleteModal();
+            fetchHistory();
+            fetchDubbingQueue();
+          } else {
+            showNotice(`Lỗi xoá lịch sử: ${res.detail}`, "error");
+          }
+        } else {
+          const keys = currentDeleteConfig.keys;
+          const resp = await fetch("/api/catalog/delete", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dedup_keys: keys, delete_files: deleteFiles }),
+          });
+          const res = await resp.json();
+          if (resp.ok) {
+            showNotice(`🗑️ Đã xoá ${res.deleted_count} video! (Đã xoá ${res.files_deleted ? res.files_deleted.length : 0} tệp đĩa)`, "success", 4000);
+            keys.forEach((k) => state.selectedHistoryKeys.delete(k));
+            closeDeleteModal();
+            fetchHistory();
+            fetchDubbingQueue();
+          } else {
+            showNotice(`Lỗi xoá video: ${res.detail}`, "error");
+          }
+        }
+      } catch (e) {
+        showNotice(`Lỗi mạng khi xoá: ${e.message}`, "error");
+      } finally {
+        btnConfirmDelete.disabled = false;
+        btnConfirmDelete.textContent = "Xác nhận Xoá";
+      }
+    });
+  }
+
+  // =========================================================
+  // GEMINI AI SETTINGS MODAL
+  // =========================================================
+  const btnGeminiSettings = document.getElementById("btn-gemini-settings");
+  const geminiModal = document.getElementById("gemini-modal");
+  const btnCloseGeminiModal = document.getElementById("btn-close-gemini-modal");
+  const btnCancelGemini = document.getElementById("btn-cancel-gemini");
+  const btnTestGemini = document.getElementById("btn-test-gemini");
+  const btnSaveGemini = document.getElementById("btn-save-gemini");
+  const inputGeminiKey = document.getElementById("input-gemini-key");
+  const selectGeminiModel = document.getElementById("select-gemini-model");
+  const cbGeminiTtsStyle = document.getElementById("cb-gemini-tts-style");
+  const geminiKeyStatus = document.getElementById("gemini-key-status");
+  const geminiTestResult = document.getElementById("gemini-test-result");
+
+  function updateGeminiButtonBadge(hasKey) {
+    if (!btnGeminiSettings) return;
+    if (hasKey) {
+      btnGeminiSettings.innerHTML = `<span>✨</span> Gemini AI (Đã bật)`;
+      btnGeminiSettings.style.borderColor = "#10b981";
+      btnGeminiSettings.style.color = "#34d399";
+    } else {
+      btnGeminiSettings.innerHTML = `<span>🔑</span> Gemini AI`;
+      btnGeminiSettings.style.borderColor = "";
+      btnGeminiSettings.style.color = "";
+    }
+  }
+
+  async function loadGeminiSettingsUI() {
+    try {
+      const resp = await fetch("/api/settings/gemini");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      updateGeminiButtonBadge(data.has_api_key);
+      if (geminiKeyStatus) {
+        geminiKeyStatus.textContent = data.has_api_key
+          ? `(Đã lưu: ${data.masked_key})`
+          : "(Chưa có API Key)";
+        geminiKeyStatus.style.color = data.has_api_key ? "#34d399" : "#fbbf24";
+      }
+      if (inputGeminiKey) {
+        inputGeminiKey.value = data.has_api_key ? data.masked_key : "";
+      }
+      if (selectGeminiModel && data.gemini_model) {
+        selectGeminiModel.value = data.gemini_model;
+      }
+      if (cbGeminiTtsStyle) {
+        cbGeminiTtsStyle.checked = data.gemini_optimize_for_tts !== false;
+      }
+      // If Gemini key is configured, default dropdowns to Gemini AI
+      if (data.has_api_key) {
+        const s1 = document.getElementById("select-search-engine");
+        const s2 = document.getElementById("select-engine");
+        if (s1 && s1.querySelector('option[value="gemini"]')) s1.value = "gemini";
+        if (s2 && s2.querySelector('option[value="gemini"]')) s2.value = "gemini";
+      }
+    } catch (e) {
+      console.warn("Could not load Gemini settings:", e);
+    }
+  }
+
+  function closeGeminiModal() {
+    if (geminiModal) geminiModal.style.display = "none";
+  }
+
+  if (btnGeminiSettings) {
+    btnGeminiSettings.addEventListener("click", async () => {
+      if (geminiTestResult) geminiTestResult.style.display = "none";
+      await loadGeminiSettingsUI();
+      if (geminiModal) geminiModal.style.display = "flex";
+    });
+  }
+  if (btnCloseGeminiModal) btnCloseGeminiModal.addEventListener("click", closeGeminiModal);
+  if (btnCancelGemini) btnCancelGemini.addEventListener("click", closeGeminiModal);
+
+  if (btnTestGemini) {
+    btnTestGemini.addEventListener("click", async () => {
+      btnTestGemini.disabled = true;
+      btnTestGemini.textContent = "Đang kiểm tra...";
+      if (geminiTestResult) {
+        geminiTestResult.style.display = "block";
+        geminiTestResult.style.background = "rgba(59,130,246,0.12)";
+        geminiTestResult.style.color = "#93c5fd";
+        geminiTestResult.textContent = "Đang gửi thử câu mẫu tới Google Gemini...";
+      }
+      try {
+        const resp = await fetch("/api/settings/gemini/test", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            api_key: inputGeminiKey ? inputGeminiKey.value.trim() : "",
+            model: selectGeminiModel ? selectGeminiModel.value : "gemini-flash-latest",
+            optimize_for_tts: cbGeminiTtsStyle ? cbGeminiTtsStyle.checked : true,
+          }),
+        });
+        const res = await resp.json();
+        if (resp.ok) {
+          if (geminiTestResult) {
+            geminiTestResult.style.background = "rgba(16,185,129,0.15)";
+            geminiTestResult.style.color = "#6ee7b7";
+            geminiTestResult.textContent = `✅ Kết nối thành công (${res.model})! Dịch thử: "${res.sample || 'OK'}"`;
+          }
+        } else {
+          if (geminiTestResult) {
+            geminiTestResult.style.background = "rgba(225,29,72,0.15)";
+            geminiTestResult.style.color = "#fda4af";
+            geminiTestResult.textContent = `❌ ${res.detail || "Không thể kết nối"}`;
+          }
+        }
+      } catch (e) {
+        if (geminiTestResult) {
+          geminiTestResult.style.background = "rgba(225,29,72,0.15)";
+          geminiTestResult.style.color = "#fda4af";
+          geminiTestResult.textContent = `❌ Lỗi mạng: ${e.message}`;
+        }
+      } finally {
+        btnTestGemini.disabled = false;
+        btnTestGemini.textContent = "⚡ Kiểm tra Key";
+      }
+    });
+  }
+
+  if (btnSaveGemini) {
+    btnSaveGemini.addEventListener("click", async () => {
+      btnSaveGemini.disabled = true;
+      btnSaveGemini.textContent = "Đang lưu...";
+      try {
+        const rawKey = inputGeminiKey ? inputGeminiKey.value.trim() : "";
+        const resp = await fetch("/api/settings/gemini", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            api_key: rawKey,
+            clear_key: rawKey === "",
+            model: selectGeminiModel ? selectGeminiModel.value : "gemini-flash-latest",
+            optimize_for_tts: cbGeminiTtsStyle ? cbGeminiTtsStyle.checked : true,
+          }),
+        });
+        const res = await resp.json();
+        if (resp.ok) {
+          updateGeminiButtonBadge(res.has_api_key);
+          showNotice(
+            res.has_api_key
+              ? `✨ Đã lưu cấu hình Gemini AI (${res.gemini_model})! Bộ dịch đã sẵn sàng.`
+              : "🔑 Đã xoá Gemini API Key (hệ thống sẽ dùng AI Phim Kịch Tính mặc định).",
+            "success",
+            4500
+          );
+          closeGeminiModal();
+          loadGeminiSettingsUI();
+        } else {
+          showNotice(`Lỗi lưu cấu hình: ${res.detail}`, "error");
+        }
+      } catch (e) {
+        showNotice(`Lỗi mạng: ${e.message}`, "error");
+      } finally {
+        btnSaveGemini.disabled = false;
+        btnSaveGemini.textContent = "💾 Lưu cấu hình";
+      }
+    });
+  }
+
+  // =========================================================
   // INITIAL LOADS
   // =========================================================
+  loadGeminiSettingsUI();
   fetchQueue();
   fetchHistory();
   fetchDubbingQueue();

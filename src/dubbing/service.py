@@ -56,6 +56,7 @@ class DubbingService:
         output_dir: Path,
         voice_profile: Optional[VoiceProfile] = None,
         total_duration_ms: Optional[int] = None,
+        bgm_ducking_volume: float = 0.15,
     ) -> DubbingResult:
         """Execute complete dubbing workflow for a SubtitleDocument."""
         voice = voice_profile or DEFAULT_FEMALE_VOICE
@@ -123,6 +124,7 @@ class DubbingService:
             original_audio_path=original_audio_path,
             output_mixed_path=final_mixed_path,
             total_duration_ms=total_duration_ms,
+            bgm_ducking_volume=bgm_ducking_volume,
         )
 
         return DubbingResult(

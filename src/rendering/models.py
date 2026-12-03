@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 class VideoVariantType(str, Enum):
     ORIGINAL_PRESERVED = "ORIGINAL_PRESERVED"
     VIETSUB = "VIETSUB"
+    DUBBED = "DUBBED"
     DUBBED_VIETSUB = "DUBBED_VIETSUB"
 
 

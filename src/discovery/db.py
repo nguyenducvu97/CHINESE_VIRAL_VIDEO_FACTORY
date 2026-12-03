@@ -280,18 +280,20 @@ class VideoCatalogDB:
     def filter_search_results(
         self, items: List[StandardVideoItem]
     ) -> Tuple[List[StandardVideoItem], List[StandardVideoItem]]:
-        """Filter out already DOWNLOADED videos whose files exist on disk.
+        """Filter out already DOWNLOADED or already VIETSUBBED/DUBBED videos.
         
-        Implements Requirement D2 & D3:
-        1. Check database download_status.
-        2. If status is DOWNLOADED:
+        Implements Requirement D2 & D3 + Zero-repeat Vietsub rule:
+        1. Check database download_status and dub_status.
+        2. If dub_status is COMPLETED (or vietsub_srt_path / dubbed_video_path was completed):
+           - Exclude item from search results permanently so subbed videos never reappear.
+        3. If status is DOWNLOADED:
            - Check physical file existence on disk (path exists and size > 0).
            - If physical file exists: exclude item from search results.
-           - If file is missing on disk: update status to FILE_MISSING, allowing re-download!
-        3. Persist new items into database with DISCOVERED status.
+           - If file is missing on disk: update status to FILE_MISSING, allowing re-download.
+        4. Persist new items into database with DISCOVERED status.
         
         Returns:
-            Tuple of (visible_search_items, excluded_downloaded_items)
+            Tuple of (visible_search_items, excluded_items)
         """
         visible: List[StandardVideoItem] = []
         excluded: List[StandardVideoItem] = []
@@ -300,7 +302,11 @@ class VideoCatalogDB:
             with self._get_connection() as conn:
                 for item in items:
                     cur = conn.execute(
-                        "SELECT download_status, downloaded_file_path FROM videos WHERE dedup_key = ?",
+                        """
+                        SELECT download_status, downloaded_file_path,
+                               process_status, dubbed_video_path, vietsub_srt_path
+                        FROM videos WHERE dedup_key = ?
+                        """,
                         (item.dedup_key,),
                     )
                     row = cur.fetchone()
@@ -308,6 +314,18 @@ class VideoCatalogDB:
                     if row:
                         status = row["download_status"]
                         fpath = row["downloaded_file_path"]
+                        process_status = row["process_status"]
+                        dubbed_path = row["dubbed_video_path"]
+                        srt_path = row["vietsub_srt_path"]
+
+                        # Exclude any video that has already been Vietsubbed / Dubbed
+                        if (
+                            process_status == ProcessStatus.COMPLETED
+                            or (srt_path and os.path.exists(srt_path) and os.path.getsize(srt_path) > 0)
+                            or (dubbed_path and os.path.exists(dubbed_path) and os.path.getsize(dubbed_path) > 0)
+                        ):
+                            excluded.append(item)
+                            continue
 
                         if status == DownloadStatus.DOWNLOADED:
                             # Verify physical existence on disk
@@ -479,4 +497,110 @@ class VideoCatalogDB:
                 )
                 conn.commit()
                 return True
+
+    def update_file_paths(
+        self,
+        dedup_key: str,
+        downloaded_file_path: Optional[str] = None,
+        dubbed_video_path: Optional[str] = None,
+        vietsub_srt_path: Optional[str] = None,
+    ) -> bool:
+        """Update physical file paths for a video item."""
+        with self._lock:
+            with self._get_connection() as conn:
+                updates = []
+                params = []
+                if downloaded_file_path is not None:
+                    updates.append("downloaded_file_path = ?")
+                    params.append(downloaded_file_path)
+                if dubbed_video_path is not None:
+                    updates.append("dubbed_video_path = ?")
+                    params.append(dubbed_video_path)
+                if vietsub_srt_path is not None:
+                    updates.append("vietsub_srt_path = ?")
+                    params.append(vietsub_srt_path)
+                if not updates:
+                    return False
+                params.append(dedup_key)
+                conn.execute(
+                    f"UPDATE videos SET {', '.join(updates)} WHERE dedup_key = ?",
+                    tuple(params),
+                )
+                conn.commit()
+                return True
+
+    def delete_video(self, dedup_key: str, delete_files: bool = True) -> Dict[str, Any]:
+        """Delete a single video record from catalog DB and optionally delete its files on disk."""
+        deleted_files: List[str] = []
+        with self._lock:
+            with self._get_connection() as conn:
+                cur = conn.execute("SELECT * FROM videos WHERE dedup_key = ?", (dedup_key,))
+                row = cur.fetchone()
+                if not row:
+                    return {"deleted": False, "dedup_key": dedup_key, "message": "Record not found"}
+
+                rec = dict(row)
+                if delete_files:
+                    for field in ("downloaded_file_path", "dubbed_video_path", "vietsub_srt_path"):
+                        fpath = rec.get(field)
+                        if fpath and os.path.exists(fpath):
+                            try:
+                                os.remove(fpath)
+                                deleted_files.append(fpath)
+                                logger.info(f"Deleted file on disk: {fpath}")
+                            except Exception as e:
+                                logger.warning(f"Could not delete file {fpath}: {e}")
+
+                conn.execute("DELETE FROM videos WHERE dedup_key = ?", (dedup_key,))
+                conn.commit()
+
+        return {
+            "deleted": True,
+            "dedup_key": dedup_key,
+            "files_deleted": deleted_files,
+        }
+
+    def delete_videos_batch(self, dedup_keys: List[str], delete_files: bool = True) -> Dict[str, Any]:
+        """Batch delete multiple video records and optionally remove files from disk."""
+        total_deleted = 0
+        all_deleted_files: List[str] = []
+
+        for key in dedup_keys:
+            res = self.delete_video(key, delete_files=delete_files)
+            if res.get("deleted"):
+                total_deleted += 1
+                all_deleted_files.extend(res.get("files_deleted", []))
+
+        return {
+            "deleted_count": total_deleted,
+            "total_requested": len(dedup_keys),
+            "files_deleted": all_deleted_files,
+        }
+
+    def clear_all_history(self, delete_files: bool = False) -> Dict[str, Any]:
+        """Clear all video history records from SQLite and optionally delete all files from disk."""
+        all_deleted_files: List[str] = []
+        with self._lock:
+            with self._get_connection() as conn:
+                cur = conn.execute("SELECT downloaded_file_path, dubbed_video_path, vietsub_srt_path FROM videos")
+                rows = cur.fetchall()
+                if delete_files:
+                    for row in rows:
+                        for field in ("downloaded_file_path", "dubbed_video_path", "vietsub_srt_path"):
+                            fpath = row[field]
+                            if fpath and os.path.exists(fpath):
+                                try:
+                                    os.remove(fpath)
+                                    all_deleted_files.append(fpath)
+                                except Exception as e:
+                                    logger.warning(f"Could not delete file {fpath}: {e}")
+
+                cur_count = conn.execute("SELECT COUNT(*) as cnt FROM videos").fetchone()["cnt"]
+                conn.execute("DELETE FROM videos")
+                conn.commit()
+
+        return {
+            "cleared_count": cur_count,
+            "files_deleted": all_deleted_files,
+        }
 

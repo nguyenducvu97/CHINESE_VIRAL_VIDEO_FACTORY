@@ -4,7 +4,9 @@ import logging
 from pathlib import Path
 import shutil
 import subprocess
+import time
 from typing import Optional
+import uuid
 
 from src.core.exceptions import CVVFError
 from src.rendering.models import RenderTaskResult, VideoVariantType
@@ -26,6 +28,46 @@ STANDARD_OUTLINE_STYLE = (
     "BorderStyle=1,Outline=2,Shadow=1,MarginV=20,Alignment=2"
 )
 
+# Portrait (9:16 vertical short video) styles — compact font so Vietsub fits cleanly without overflowing
+PORTRAIT_BOX_MASK_STYLE = (
+    "Fontname=Arial,Fontsize=13,Bold=1,"
+    "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H00000000,"
+    "BorderStyle=3,Outline=4,Shadow=0,MarginV=16,Alignment=2"
+)
+
+PORTRAIT_OUTLINE_STYLE = (
+    "Fontname=Arial,Fontsize=13,Bold=1,"
+    "PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BackColour=&H80000000,"
+    "BorderStyle=1,Outline=2,Shadow=1,MarginV=20,Alignment=2"
+)
+
+
+def _safe_replace_file(src_temp: Path, dst: Path) -> Path:
+    """Safely replace destination file with temporary rendered file on Windows, handling locks."""
+    if not dst.exists():
+        src_temp.rename(dst)
+        return dst
+
+    # Try removing existing target (retry if locked by media player/browser)
+    for _ in range(3):
+        try:
+            dst.unlink()
+            src_temp.rename(dst)
+            return dst
+        except PermissionError:
+            time.sleep(0.3)
+
+    # Fallback to unique versioned file name if target remains locked
+    versioned_dst = dst.parent / f"{dst.stem}_v2{dst.suffix}"
+    try:
+        if versioned_dst.exists():
+            versioned_dst.unlink()
+    except Exception:
+        pass
+    src_temp.rename(versioned_dst)
+    logger.warning(f"Target file was locked; saved rendered output to {versioned_dst.name}")
+    return versioned_dst
+
 
 def escape_ffmpeg_filter_path(file_path: Path) -> str:
     """Escape Windows file paths for FFmpeg subtitle filter (colons and backslashes)."""
@@ -42,6 +84,19 @@ class FFmpegRenderWorker:
     def __init__(self, ffmpeg_bin: str = "ffmpeg", ffprobe_bin: str = "ffprobe"):
         self.ffmpeg_bin = ffmpeg_bin
         self.qc = VideoQCValidator(ffprobe_bin=ffprobe_bin, ffmpeg_bin=ffmpeg_bin)
+
+    def _get_subtitle_style(self, source_video_path: Path, sub_bg_box: bool) -> str:
+        """Select landscape or portrait subtitle style based on video dimensions."""
+        is_portrait = False
+        try:
+            info = self.qc.inspect_video(source_video_path)
+            if info.width and info.height and info.width < info.height:
+                is_portrait = True
+        except Exception:
+            pass
+        if is_portrait:
+            return PORTRAIT_BOX_MASK_STYLE if sub_bg_box else PORTRAIT_OUTLINE_STYLE
+        return BOX_MASK_STYLE if sub_bg_box else STANDARD_OUTLINE_STYLE
 
     def export_original_preserved(
         self,
@@ -98,11 +153,12 @@ class FFmpegRenderWorker:
 
         output_dir.mkdir(parents=True, exist_ok=True)
         out_video = output_dir / f"VIETSUB_{item_id}.mp4"
+        temp_out = output_dir / f"VIETSUB_{item_id}_tmp_{uuid.uuid4().hex[:6]}.mp4"
 
         if hardsub:
             # Burn-in subtitles while maintaining exact resolution and aspect ratio
             escaped_srt = escape_ffmpeg_filter_path(srt_path)
-            style = BOX_MASK_STYLE if sub_bg_box else STANDARD_OUTLINE_STYLE
+            style = self._get_subtitle_style(source_video_path, sub_bg_box)
             vf_filter = f"subtitles='{escaped_srt}':force_style='{style}'"
             cmd = [
                 self.ffmpeg_bin, "-y",
@@ -110,7 +166,7 @@ class FFmpegRenderWorker:
                 "-vf", vf_filter,
                 "-c:v", "libx264", "-crf", "18", "-preset", "fast",
                 "-c:a", "copy",
-                str(out_video),
+                str(temp_out),
             ]
         else:
             # Softsub mux: keeps 100% untouched video stream (-c:v copy)
@@ -122,14 +178,20 @@ class FFmpegRenderWorker:
                 "-c:a", "copy",
                 "-c:s", "mov_text",
                 "-metadata:s:s:0", "language=vie",
-                str(out_video),
+                str(temp_out),
             ]
 
         logger.info(f"Rendering Vietsub video (hardsub={hardsub})...")
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
+            if temp_out.exists():
+                try:
+                    temp_out.unlink()
+                except Exception:
+                    pass
             raise CVVFError(f"Rendering Vietsub failed: {res.stderr}")
 
+        out_video = _safe_replace_file(temp_out, out_video)
         qc = self.qc.inspect_video(out_video, source_video_path=source_video_path)
 
         return RenderTaskResult(
@@ -159,7 +221,10 @@ class FFmpegRenderWorker:
             raise FileNotFoundError(f"Dubbed audio not found: {dubbed_audio_path}")
 
         output_dir.mkdir(parents=True, exist_ok=True)
-        out_video = output_dir / f"DUBBED_VIETSUB_{item_id}.mp4"
+        is_dub_only = not (srt_path and srt_path.exists())
+        prefix = "DUBBED" if is_dub_only else "DUBBED_VIETSUB"
+        out_video = output_dir / f"{prefix}_{item_id}.mp4"
+        temp_out = output_dir / f"{prefix}_{item_id}_tmp_{uuid.uuid4().hex[:6]}.mp4"
 
         inputs = ["-i", str(source_video_path), "-i", str(dubbed_audio_path)]
         maps = ["-map", "0:v:0", "-map", "1:a:0"]
@@ -167,7 +232,7 @@ class FFmpegRenderWorker:
         if srt_path and srt_path.exists():
             if hardsub:
                 escaped_srt = escape_ffmpeg_filter_path(srt_path)
-                style = BOX_MASK_STYLE if sub_bg_box else STANDARD_OUTLINE_STYLE
+                style = self._get_subtitle_style(source_video_path, sub_bg_box)
                 vf_filter = f"subtitles='{escaped_srt}':force_style='{style}'"
                 cmd = [
                     self.ffmpeg_bin, "-y",
@@ -177,7 +242,7 @@ class FFmpegRenderWorker:
                     "-c:v", "libx264", "-crf", "18", "-preset", "fast",
                     "-c:a", "aac", "-b:a", "192k",
                     "-map", "0:v:0", "-map", "1:a:0",
-                    str(out_video),
+                    str(temp_out),
                 ]
             else:
                 inputs.extend(["-i", str(srt_path)])
@@ -189,7 +254,7 @@ class FFmpegRenderWorker:
                     "-c:a", "aac", "-b:a", "192k",
                     "-c:s", "mov_text",
                     "-metadata:s:s:0", "language=vie"
-                ] + maps + [str(out_video)]
+                ] + maps + [str(temp_out)]
         else:
             # Video stream copied directly, audio replaced with dubbed track
             cmd = [
@@ -197,19 +262,26 @@ class FFmpegRenderWorker:
             ] + inputs + [
                 "-c:v", "copy",
                 "-c:a", "aac", "-b:a", "192k"
-            ] + maps + [str(out_video)]
+            ] + maps + [str(temp_out)]
 
         logger.info(f"Rendering Dubbed Vietsub video...")
         res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if res.returncode != 0:
+            if temp_out.exists():
+                try:
+                    temp_out.unlink()
+                except Exception:
+                    pass
             raise CVVFError(f"Rendering Dubbed Vietsub failed: {res.stderr}")
 
+        out_video = _safe_replace_file(temp_out, out_video)
         qc = self.qc.inspect_video(out_video, source_video_path=source_video_path)
 
+        variant = VideoVariantType.DUBBED if is_dub_only else VideoVariantType.DUBBED_VIETSUB
         return RenderTaskResult(
             item_id=item_id,
             dedup_key=dedup_key,
-            variant_type=VideoVariantType.DUBBED_VIETSUB,
+            variant_type=variant,
             output_video_path=str(out_video),
             checksum_sha256=qc.checksum_sha256,
             qc_inspection=qc,

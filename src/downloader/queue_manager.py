@@ -39,13 +39,16 @@ VALID_VIDEO_MAGICS = [
 
 
 def sanitize_filename(name: str, max_length: int = 120) -> str:
-    """Sanitize title for safe filesystem use across Windows and Linux."""
-    clean = re.sub(r'[\\/*?:"<>|]', "_", name)
+    """Sanitize title for safe filesystem use across Windows and Linux.
+    Preserves Vietnamese unicode characters while stripping forbidden NTFS and shell characters.
+    """
+    clean = re.sub(r'[\\/*?:"<>|\[\]\'`「」『』【】“”]', "_", name)
     clean = re.sub(r"[\x00-\x1f\x7f]", "", clean).strip()
+    clean = re.sub(r"_+", "_", clean).strip(" ._")
     if not clean:
         clean = "video"
     if len(clean) > max_length:
-        clean = clean[:max_length].rstrip(" _")
+        clean = clean[:max_length].rstrip(" ._")
     return clean
 
 
@@ -106,9 +109,11 @@ class DownloadTask:
         item_id: str,
         stream_resolver: Callable[[], Dict[str, Any]],
         output_dir: Path,
+        translated_title: Optional[str] = None,
     ):
         self.dedup_key = dedup_key
         self.title = title
+        self.translated_title = translated_title
         self.platform = platform
         self.item_id = item_id
         self.stream_resolver = stream_resolver
@@ -129,6 +134,7 @@ class DownloadTask:
         return {
             "dedup_key": self.dedup_key,
             "title": self.title,
+            "translated_title": self.translated_title,
             "platform": self.platform,
             "item_id": self.item_id,
             "status": self.status,
@@ -169,6 +175,7 @@ class DownloadQueueManager:
         stream_resolver: Callable[[], Dict[str, Any]],
         output_dir: Optional[Path] = None,
         on_complete_callback: Optional[Callable[["DownloadTask"], None]] = None,
+        translated_title: Optional[str] = None,
     ) -> DownloadTask:
         """Add a video to the download queue."""
         out_dir = output_dir or self.default_output_dir
@@ -177,6 +184,9 @@ class DownloadQueueManager:
         with self._lock:
             # Ensure catalog record exists before queueing
             existing_rec = self.catalog_db.get_by_dedup_key(dedup_key)
+            if not translated_title and existing_rec and existing_rec.get("translated_title"):
+                translated_title = existing_rec["translated_title"]
+
             if not existing_rec:
                 self.catalog_db.upsert_discovered_item(
                     StandardVideoItem(
@@ -185,10 +195,13 @@ class DownloadQueueManager:
                         source_item_id=item_id,
                         canonical_url=f"https://www.{platform}.com/video/{item_id}",
                         title=title,
+                        translated_title=translated_title,
                         author=AuthorInfo(id="0", name="Creator"),
                         metrics=InteractionMetrics(),
                     )
                 )
+            elif translated_title and not existing_rec.get("translated_title"):
+                self.catalog_db.update_translated_title(dedup_key, translated_title)
 
             # Check if task already actively queued or downloading
             existing_task = self._tasks.get(dedup_key)
@@ -202,6 +215,7 @@ class DownloadQueueManager:
                 item_id=item_id,
                 stream_resolver=stream_resolver,
                 output_dir=out_dir,
+                translated_title=translated_title,
             )
             task.on_complete_callback = on_complete_callback
             self._tasks[dedup_key] = task
@@ -219,6 +233,22 @@ class DownloadQueueManager:
         part_file: Optional[Path] = None
 
         try:
+            # Auto-translate title if missing
+            if not task.translated_title:
+                rec = self.catalog_db.get_by_dedup_key(task.dedup_key)
+                if rec and rec.get("translated_title"):
+                    task.translated_title = rec["translated_title"]
+                else:
+                    try:
+                        from src.subtitle.adapters.drama_translator import DramaTranslationAdapter
+                        trans = DramaTranslationAdapter()
+                        vi = trans.translate_text(task.title)
+                        if vi:
+                            task.translated_title = vi
+                            self.catalog_db.update_translated_title(task.dedup_key, vi)
+                    except Exception as te:
+                        logger.warning(f"Failed to auto-translate title on download {task.dedup_key}: {te}")
+
             # Step 1: Resolve stream URL
             stream_info = task.stream_resolver()
             if not stream_info or not stream_info.get("download_url"):
@@ -227,8 +257,9 @@ class DownloadQueueManager:
             download_url = stream_info["download_url"]
             headers = stream_info.get("headers", {})
 
-            # Step 2: Establish target file paths
-            clean_title = sanitize_filename(task.title)
+            # Step 2: Establish target file paths using Vietnamese title
+            effective_title = task.translated_title or task.title
+            clean_title = sanitize_filename(effective_title)
             filename_base = f"{clean_title}_{task.item_id}"
             part_file = task.output_dir / f"{filename_base}.part"
             final_file = task.output_dir / f"{filename_base}.mp4"

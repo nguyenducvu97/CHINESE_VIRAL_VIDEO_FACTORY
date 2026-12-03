@@ -18,6 +18,9 @@ if not exist ".venv\Scripts\python.exe" (
     exit /b 1
 )
 
+:: Bo sung ffmpeg vao PATH neu chua co
+set "PATH=D:\KINH KOANH\china_video\ffmpeg-9.0.2-essentials_build\bin;%PATH%"
+
 echo [+] Thu muc lam viec: %~dp0
 echo [+] Thu muc Downloads: %~dp0downloads
 echo [+] Dang khoi dong may chu tai: http://localhost:3080 ...
